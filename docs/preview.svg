@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="A Windows window with numbered accessibility element badges and a pointer">
+  <defs>
+    <linearGradient id="win" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#111827"/>
+      <stop offset="1" stop-color="#0b1220"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#1f2937"/>
+      <stop offset="1" stop-color="#172033"/>
+    </linearGradient>
+  </defs>
+  <rect x="46" y="38" width="548" height="224" rx="16" fill="url(#win)" stroke="#24324d" stroke-width="2"/>
+  <rect x="46" y="38" width="548" height="40" rx="16" fill="url(#bar)"/>
+  <rect x="46" y="62" width="548" height="16" fill="url(#bar)"/>
+  <circle cx="72" cy="58" r="5" fill="#ef6b6b"/>
+  <circle cx="90" cy="58" r="5" fill="#f4c95d"/>
+  <circle cx="108" cy="58" r="5" fill="#63d29a"/>
+  <rect x="126" y="50" width="210" height="16" rx="8" fill="#2b3a55"/>
+  <rect x="80" y="100" width="330" height="30" rx="8" fill="#22304a"/>
+  <rect x="80" y="144" width="382" height="30" rx="8" fill="#22304a"/>
+  <rect x="80" y="188" width="252" height="30" rx="8" fill="#22304a"/>
+  <circle cx="72" cy="115" r="15" fill="#5b7cfa"/>
+  <circle cx="72" cy="159" r="15" fill="#5b7cfa"/>
+  <circle cx="72" cy="203" r="15" fill="#5b7cfa"/>
+  <path d="M69 108 L73 105 L73 122" fill="none" stroke="#f4f7ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M65 153 C65 147 79 146 79 152 C79 157 67 158 64 165 L80 165" fill="none" stroke="#f4f7ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M65 196 C66 190 79 190 78 197 C77 202 70 202 70 202 C70 202 79 202 79 208 C79 214 65 214 64 208" fill="none" stroke="#f4f7ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
+  <rect x="80" y="232" width="180" height="12" rx="6" fill="#2b3a55"/>
+  <rect x="270" y="232" width="90" height="12" rx="6" fill="#2b3a55"/>
+  <path d="M470 176 L470 232 L486 218 L497 242 L508 236 L498 214 L518 213 Z" fill="#e8eefc" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="round"/>
+  <circle cx="470" cy="176" r="6" fill="#5b7cfa" opacity="0.35"/>
+  <path d="M430 120 C456 106 500 108 524 128" fill="none" stroke="#5b7cfa" stroke-width="2" stroke-dasharray="6 8" opacity="0.55"/>
+  <circle cx="530" cy="132" r="4" fill="#5b7cfa"/>
+</svg>
