@@ -632,6 +632,7 @@ function Initialize-NativeHelper {
     Add-Type -AssemblyName System.Drawing -ErrorAction Stop
 
     # 首选 Add-Type（普通用户会话）
+    $refs = @('System.Drawing')
     try {
         $params = @{
             TypeDefinition = $script:CsSource
@@ -746,7 +747,7 @@ try {
     $uacConsent = $uac.ConsentPromptBehaviorAdmin
 } catch { }
 $psVersion = $PSVersionTable.PSVersion.ToString()
-$psEdition = if ($PSVersionTable.ContainsKey('PSEdition')) { $PSVersionTable.PSEdition } else { 'Desktop' }
+$psEditionName = if ($PSVersionTable.ContainsKey('PSEdition')) { $PSVersionTable.PSEdition } else { 'Desktop' }
 $sessionId = (Get-Process -Id $PID).SessionId
 $metrics = [DshCuDiag.Native]::Metrics()
 $isRemote = ($metrics[6] -ne 0)
@@ -756,7 +757,7 @@ $startAwareness = [DshCuDiag.Native]::ThreadAwareness()
 
 Write-Report ("  OS            : {0}  (build {1})" -f $osCaption, $osBuild)
 Write-Report ("  OS 版本       : {0}  {1}" -f $osVersion, $(if ([Environment]::Is64BitOperatingSystem) { '64-bit' } else { '32-bit' }))
-Write-Report ("  PowerShell    : {0}  ({1})" -f $psVersion, $psEdition)
+Write-Report ("  PowerShell    : {0}  ({1})" -f $psVersion, $psEditionName)
 Write-Report ("  进程          : PID {0}  {1}-bit  CPU {2}" -f $PID, $(if ([Environment]::Is64BitProcess) { 64 } else { 32 }), $env:PROCESSOR_ARCHITECTURE)
 Write-Report ("  用户          : {0}" -f $identityName)
 Write-Report ("  会话          : Session {0}  {1}" -f $sessionId, $(if ($isRemote) { '远程会话 (RDP)' } else { '本地会话' }))
@@ -775,7 +776,7 @@ if ($integrity -eq 'Low') {
 }
 
 $script:Json['environment'] = [ordered]@{
-    os = "$osCaption $osVersion"; build = "$osBuild"; psVersion = $psVersion; psEdition = $psEdition
+    os = "$osCaption $osVersion"; build = "$osBuild"; psVersion = $psVersion; psEdition = $psEditionName
     pid = $PID; is64 = [Environment]::Is64BitProcess; user = $identityName; sessionId = $sessionId
     remoteSession = $isRemote; integrity = $integrity; elevated = $isAdmin
     uacEnable = $uacEnable; uacConsent = $uacConsent; inputDesktopAccessible = $desktopOk
@@ -1069,7 +1070,7 @@ if ($NoInput) {
             $fx = [Math]::Max($mon.X, [Math]::Min($fx, $mon.X + $mon.W - $PW))
             $fy = [Math]::Max($mon.Y, [Math]::Min($fy, $mon.Y + $mon.H - $PH))
             $form.Location = New-Object System.Drawing.Point $fx, $fy
-            [void][DshCuDiag.Native]::ForceForeground($form.Handle) | Out-Null
+            [void][DshCuDiag.Native]::ForceForeground($form.Handle)
             [System.Windows.Forms.Application]::DoEvents()
             Start-Sleep -Milliseconds 60
 
