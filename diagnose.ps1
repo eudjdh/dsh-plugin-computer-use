@@ -1,4 +1,4 @@
-﻿#requires -Version 5.1
+#requires -Version 5.1
 <#
 .SYNOPSIS
     DSH Computer Use - Windows 端环境自检（M0.5）。
@@ -1434,7 +1434,7 @@ if ($higher.Count -eq 0) {
     if (@($uipiRows | Where-Object { $_.blocked }).Count -gt 0) {
         Add-Result 'uipi' 'UIPI 拦截' 'PASS' '高完整性窗口的消息被 UIPI 拦截（后端必须回 blocked=elevation）'
     } else {
-        Add-Result 'uipi' 'UIPI 拦截' 'PASS' '当前进程权限足以向这些窗口发消息'
+        Add-Result 'uipi' 'UIPI 拦截' 'INFO' '当前进程权限足以向这些窗口发消息（未观察到拦截）'
     }
 }
 Write-Report '  说明          : UIPI 探针只测 WM_USER+1 消息通道；未向第三方窗口做真实点击/键盘注入（安全考虑）。'

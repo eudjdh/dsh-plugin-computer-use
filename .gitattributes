@@ -1,0 +1,5 @@
+# Batch files must reach the working tree with CRLF: cmd.exe can mis-parse
+# multi-line ( ... ) blocks in an LF-only .cmd. PowerShell scripts are BOM'd
+# UTF-8 and parse fine with LF, so they are left alone.
+*.cmd text eol=crlf
+*.bat text eol=crlf

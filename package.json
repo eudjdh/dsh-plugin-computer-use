@@ -3,10 +3,38 @@
   "version": "0.1.0",
   "private": true,
   "description": "Windows computer use for DSH: numbered UIA/MSAA observation, state-guarded input, and a resident PowerShell backend.",
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "computer-use",
+    "windows",
+    "uia",
+    "msaa",
+    "accessibility",
+    "automation"
+  ],
+  "license": "MIT",
+  "author": "eudjdh",
+  "homepage": "https://github.com/eudjdh/dsh-plugin-computer-use#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/eudjdh/dsh-plugin-computer-use.git"
+  },
+  "bugs": {
+    "url": "https://github.com/eudjdh/dsh-plugin-computer-use/issues"
+  },
   "type": "module",
   "main": "index.js",
+  "os": [
+    "win32"
+  ],
+  "engines": {
+    "node": ">=22",
+    "dsh": ">=0.2.1-rc.3 <0.3.0-0"
+  },
   "exports": {
     ".": "./index.js",
+    "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
     "./package.json": "./package.json"
@@ -19,8 +47,16 @@
     "locale/*.json",
     "docs",
     "icon.svg",
-    "cordis.patch.yml"
+    "cordis.patch.yml",
+    "diagnose.ps1",
+    "diagnose.cmd",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
+  "scripts": {
+    "test": "node --test test/core.test.js",
+    "test:e2e": "node --test test/service-e2e.js test/backend-e2e.js"
+  },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
