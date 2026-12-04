@@ -6,8 +6,6 @@ design/
 diagnose-shots/
 games/
 diagnose-report.*
-diagnose.ps1
-diagnose.cmd
 *.bak
 *.bak-*
 backend/backend.syntaxfix.ps1
