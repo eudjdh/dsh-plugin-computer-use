@@ -68,4 +68,4 @@ session afterwards.
 The name `dsh-computer-use-windows` is already taken on the public registry by an
 unrelated project, so this is distributed as a GitHub release only.
 
-**Full changelog:** [CHANGELOG.md](../CHANGELOG.md)
+**Full changelog:** [CHANGELOG.md](https://github.com/eudjdh/dsh-plugin-computer-use/blob/main/CHANGELOG.md)
