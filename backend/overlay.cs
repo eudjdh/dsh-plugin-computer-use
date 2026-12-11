@@ -126,6 +126,7 @@ namespace DshCuOverlay
         private readonly TrayIcon tray;
         private readonly UserHook userHook;
         private OverlayMessage doneMessage;
+        private bool locallyStopped;
 
         public OverlayController(string stopEventName)
         {
@@ -159,7 +160,9 @@ namespace DshCuOverlay
         {
             if (message == null) return;
             string phase = message.phase ?? "";
-            if (message.visible == false || phase == "idle" || phase == "hidden")
+            if (phase == "resume") locallyStopped = false;
+            if (locallyStopped && phase != "paused") return;
+            if (message.visible == false || phase == "resume" || phase == "idle" || phase == "hidden")
             {
                 userHook.SetEnabled(false);
                 edge.HideOverlay();
@@ -202,6 +205,8 @@ namespace DshCuOverlay
 
         public void StopClicked()
         {
+            if (locallyStopped) return;
+            locallyStopped = true;
             StyleKit.Log("stop clicked");
             userHook.SetEnabled(false);
             try { if (stopEvent != null) stopEvent.Set(); }
@@ -212,7 +217,7 @@ namespace DshCuOverlay
             card.ShowPaused();
         }
 
-        /** A real (non-injected) mouse or keyboard event means the user took over. */
+        /** A physical button press, wheel event or key press means the user took over. */
         public void UserTakeover()
         {
             StyleKit.Log("user takeover");
@@ -783,7 +788,7 @@ namespace DshCuOverlay
                     phase = "paused",
                     label = "已暂停",
                     detail = "用户已停止后续操作",
-                    meta = "再次操作前请先恢复",
+                    meta = "在当前会话发送新消息即可恢复",
                     action = "查看",
                     steps = new string[0],
                     visible = true,
@@ -794,7 +799,7 @@ namespace DshCuOverlay
                 current.phase = "paused";
                 current.label = "已暂停";
                 current.detail = "用户已停止后续操作";
-                current.meta = "再次操作前请先恢复";
+                current.meta = "在当前会话发送新消息即可恢复";
                 current.action = "查看";
                 current.canStop = false;
             }
@@ -1175,7 +1180,7 @@ namespace DshCuOverlay
         {
             try
             {
-                if (enabled && nCode >= 0 && !fired)
+                if (enabled && nCode >= 0 && !fired && Native.IsMouseTakeoverMessage(wParam.ToInt32()))
                 {
                     var info = (Native.MSLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.MSLLHOOKSTRUCT));
                     if ((info.Flags & Native.LLMHF_INJECTED) == 0)
@@ -1194,7 +1199,8 @@ namespace DshCuOverlay
         {
             try
             {
-                if (enabled && nCode >= 0 && !fired)
+                int message = wParam.ToInt32();
+                if (enabled && nCode >= 0 && !fired && (message == Native.WM_KEYDOWN || message == Native.WM_SYSKEYDOWN))
                 {
                     var info = (Native.KBDLLHOOKSTRUCT)Marshal.PtrToStructure(lParam, typeof(Native.KBDLLHOOKSTRUCT));
                     if ((info.Flags & Native.LLKHF_INJECTED) == 0)
@@ -1261,8 +1267,23 @@ namespace DshCuOverlay
 
         public const int WH_MOUSE_LL = 14;
         public const int WH_KEYBOARD_LL = 13;
+        public const int WM_KEYDOWN = 0x100;
+        public const int WM_SYSKEYDOWN = 0x104;
+        public const int WM_LBUTTONDOWN = 0x201;
+        public const int WM_RBUTTONDOWN = 0x204;
+        public const int WM_MBUTTONDOWN = 0x207;
+        public const int WM_MOUSEWHEEL = 0x20A;
+        public const int WM_XBUTTONDOWN = 0x20B;
+        public const int WM_MOUSEHWHEEL = 0x20E;
         public const int LLMHF_INJECTED = 0x1;
         public const int LLKHF_INJECTED = 0x10;
+
+        public static bool IsMouseTakeoverMessage(int message)
+        {
+            return message == WM_LBUTTONDOWN || message == WM_RBUTTONDOWN ||
+                message == WM_MBUTTONDOWN || message == WM_XBUTTONDOWN ||
+                message == WM_MOUSEWHEEL || message == WM_MOUSEHWHEEL;
+        }
 
         public delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
 

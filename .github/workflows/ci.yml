@@ -22,3 +22,10 @@ jobs:
       # The package declares no dependencies, so there is nothing to install.
       - name: Unit tests
         run: npm test
+      - name: Parse Windows backend
+        shell: powershell
+        run: |
+          $parseErrors = $null
+          [void][System.Management.Automation.Language.Parser]::ParseFile(
+            (Resolve-Path .\backend\backend.ps1).Path, [ref]$null, [ref]$parseErrors)
+          if ($parseErrors) { throw ($parseErrors -join [Environment]::NewLine) }

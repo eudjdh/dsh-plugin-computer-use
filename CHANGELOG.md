@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Passive mouse movement leaves the turn running. Physical button presses, wheel
+  events, key presses, and the overlay stop button still pause desktop input.
+- The backend checks cancellation and pointer targeting before sending input.
+  Resuming in the same session requires a fresh observation.
+- Approval receipts close on approval, denial, or turn end. Closing a target
+  window reports the action separately from the follow-up observation, and
+  activation verifies the actual foreground window.
+
 ## [0.1.0] — 2026-12-03
 
 First release. Windows-only.

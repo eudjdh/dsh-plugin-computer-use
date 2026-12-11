@@ -49,7 +49,7 @@ export function apply(ctx, config = {}) {
     if (exec.name !== 'computer') return next()
     const assessment = service.assessApproval(exec.arguments, exec.agent)
     if (!assessment) return next()
-    await service.overlayWaiting(assessment.displayReason.zh)
+    await service.overlayWaiting(exec, assessment.displayReason.zh)
     return { kind: 'ask', reason: assessment.reason, displayReason: assessment.displayReason }
   }))
 
@@ -66,7 +66,9 @@ export function apply(ctx, config = {}) {
     if (!event) return
     const session = args.find(item => item && typeof item === 'object' && item !== event && typeof item.id === 'string' && item.id.length > 0)
     const sessionId = event.sessionId ?? session?.id
-    if (event.type === 'turn/end') void service.turnEnded(sessionId)
+    const outcome = typeof event.outcome === 'string' ? event.outcome : event.outcome?.kind
+    const endedEarly = ['aborted', 'cancelled', 'canceled', 'error', 'failed'].includes(outcome ?? event.status)
+    if (event.type === 'turn/end') void service.turnEnded(sessionId, endedEarly)
     else service.turnStarted(sessionId)
   }))
 

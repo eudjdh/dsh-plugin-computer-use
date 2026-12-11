@@ -54,8 +54,8 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/core.test.js",
-    "test:e2e": "node --test test/service-e2e.js test/backend-e2e.js"
+    "test": "node --test test/core.test.js test/lifecycle.test.js",
+    "test:e2e": "node --test --test-concurrency=1 test/service-e2e.js test/backend-e2e.js"
   },
   "dsh": {
     "bundle": {

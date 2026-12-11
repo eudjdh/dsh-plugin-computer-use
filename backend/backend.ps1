@@ -28,6 +28,7 @@ $script:Csc = ''
 $script:OverlayProcess = $null
 $script:OverlayWriter = $null
 $script:OverlayPid = 0
+$script:InputGuard = $null
 $script:OverlayStopEventName = 'DshCuStop-' + $PID
 $script:OverlayExe = Join-Path (Join-Path ([IO.Path]::GetTempPath()) 'dsh-cu-overlay') 'overlay.exe'
 
@@ -138,6 +139,7 @@ function Build-Overlay {
 
 function Start-Overlay {
     Build-Overlay
+    [DshCu.OverlaySignal]::Start($script:OverlayStopEventName)
     $psi = New-Object System.Diagnostics.ProcessStartInfo
     $psi.FileName = $script:OverlayExe
     $psi.Arguments = '--stop-event "' + $script:OverlayStopEventName + '"'
@@ -150,7 +152,6 @@ function Start-Overlay {
     $script:OverlayPid = $proc.Id
     $script:OverlayWriter = New-Object System.IO.StreamWriter($proc.StandardInput.BaseStream, (New-Object System.Text.UTF8Encoding($false)))
     $script:OverlayWriter.AutoFlush = $true
-    try { [DshCu.OverlaySignal]::Start($script:OverlayStopEventName) } catch { Write-Log ('overlay signal failed: ' + $_.Exception.Message) }
     Write-Log ('overlay started pid=' + $proc.Id)
 }
 
@@ -553,6 +554,25 @@ function Get-ButtonNumber {
     }
 }
 
+function Assert-InputAllowed {
+    if ([DshCu.OverlaySignal]::IsStopped() -or
+        ($script:InputGuard -and -not [IO.Directory]::Exists($script:InputGuard))) {
+        Throw-Code 'ABORTED' '已取消，停止发送后续输入。已送达的输入可能已改变界面，请重新 observe。'
+    }
+}
+
+function Assert-PointerTarget {
+    param($Window, [int]$X, [int]$Y)
+    Assert-InputAllowed
+    $cursor = @([DshCu.Native]::CursorPos())
+    if ($cursor[0] -ne $X -or $cursor[1] -ne $Y) {
+        Throw-Code 'POINTER_MOVED' '光标已偏离目标点，停止发送鼠标输入。请重新 observe。'
+    }
+    if (-not [DshCu.Native]::WindowOwnsPoint($Window.id, $X, $Y)) {
+        Throw-Code 'OCCLUDED' "目标点 ($X,$Y) 不属于目标窗口，停止发送鼠标输入。"
+    }
+}
+
 function Invoke-PointerClick {
     param($Window, $Node, $X, $Y, [string]$Button = 'left', [int]$Count = 1)
     if ($null -ne $Node -and $null -ne $Node.bbox) {
@@ -562,14 +582,18 @@ function Invoke-PointerClick {
         $sx = [int]($Window.bounds[0] + $X)
         $sy = [int]($Window.bounds[1] + $Y)
     }
-    $pidAt = [DshCu.Native]::WindowPidAtPoint($sx, $sy)
-    if ($pidAt -ne $Window.pid) {
-        Throw-Code 'OCCLUDED' "目标点 ($sx,$sy) 被另一个进程（pid=$pidAt）的窗口遮挡；未点击。"
+    if (-not [DshCu.Native]::WindowOwnsPoint($Window.id, $sx, $sy)) {
+        Throw-Code 'OCCLUDED' "目标点 ($sx,$sy) 不属于目标窗口；未点击。"
     }
-    [void][DshCu.Native]::MoveTo($sx, $sy)
+    Assert-InputAllowed
+    if (-not [DshCu.Native]::MoveTo($sx, $sy)) { Throw-Code 'INPUT_FAILED' '无法将光标移到目标点。' }
     Start-Sleep -Milliseconds 30
-    $err = [DshCu.Native]::Click((Get-ButtonNumber $Button), $Count)
-    if ($err -ne 0) { Throw-Code 'INPUT_FAILED' "SendInput mouse failed win32=$err" }
+    for ($clickIndex = 0; $clickIndex -lt $Count; $clickIndex++) {
+        Assert-PointerTarget $Window $sx $sy
+        $err = [DshCu.Native]::Click((Get-ButtonNumber $Button), 1)
+        if ($err -ne 0) { Throw-Code 'INPUT_FAILED' "SendInput mouse failed win32=$err" }
+        if ($clickIndex + 1 -lt $Count) { Start-Sleep -Milliseconds 50 }
+    }
     Start-Sleep -Milliseconds 120
     return 'pointer'
 }
@@ -580,12 +604,12 @@ function Invoke-PatternAction {
     if ($isUia) {
         $p = $null
         switch ($Pattern) {
-            'invoke' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); return 'uia_invoke' } }
-            'toggle' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { $p.Toggle(); return 'uia_toggle' } }
-            'select' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); return 'uia_select' } }
-            'expand' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $p.Expand(); return 'uia_expand' } }
-            'collapse' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { $p.Collapse(); return 'uia_collapse' } }
-            'value' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { $p.SetValue([string]$Value); return 'uia_value' } }
+            'invoke' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { Assert-InputAllowed; $p.Invoke(); return 'uia_invoke' } }
+            'toggle' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$p)) { Assert-InputAllowed; $p.Toggle(); return 'uia_toggle' } }
+            'select' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { Assert-InputAllowed; $p.Select(); return 'uia_select' } }
+            'expand' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { Assert-InputAllowed; $p.Expand(); return 'uia_expand' } }
+            'collapse' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$p)) { Assert-InputAllowed; $p.Collapse(); return 'uia_collapse' } }
+            'value' { if ($Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$p)) { Assert-InputAllowed; $p.SetValue([string]$Value); return 'uia_value' } }
             'scroll' {
                 if ($Element.TryGetCurrentPattern([System.Windows.Automation.ScrollPattern]::Pattern, [ref]$p)) {
                     $h = [System.Windows.Automation.ScrollAmount]::NoAmount
@@ -596,6 +620,7 @@ function Invoke-PatternAction {
                         'right' { $h = [System.Windows.Automation.ScrollAmount]::LargeIncrement }
                         'left' { $h = [System.Windows.Automation.ScrollAmount]::LargeDecrement }
                     }
+                    Assert-InputAllowed
                     $p.Scroll($h, $v)
                     return 'uia_scroll'
                 }
@@ -604,11 +629,15 @@ function Invoke-PatternAction {
         Throw-Code 'NO_PATTERN' ('元素不支持 UIA 模式 ' + $Pattern + '。')
     }
     if ($Node.hwnd -ne 0 -and $Pattern -eq 'invoke') {
+        $action = ''
         try {
             $acc = [DshCu.Native]::GetAccessible([long]$Node.hwnd)
             $action = [string]$acc.accDefaultAction(0)
-            if ($action.Length -gt 0) { $acc.accDoDefaultAction(0); return 'msaa' }
         } catch { }
+        if ($action.Length -gt 0) {
+            Assert-InputAllowed
+            try { $acc.accDoDefaultAction(0); return 'msaa' } catch { }
+        }
     }
     Throw-Code 'NO_PATTERN' ('元素不支持模式 ' + $Pattern + '。')
 }
@@ -618,18 +647,22 @@ function Invoke-ElementAction {
     if ($isUia) {
     $pattern = $null
     if ($Element.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
+        Assert-InputAllowed
         $pattern.Invoke()
         return 'uia_invoke'
     }
     if ($Element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern, [ref]$pattern)) {
+        Assert-InputAllowed
         $pattern.Toggle()
         return 'uia_toggle'
     }
     if ($Element.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$pattern)) {
+        Assert-InputAllowed
         $pattern.Select()
         return 'uia_select'
     }
     if ($Element.TryGetCurrentPattern([System.Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$pattern)) {
+        Assert-InputAllowed
         $pattern.Expand()
         return 'uia_expand'
     }
@@ -646,14 +679,15 @@ function Invoke-ElementAction {
     }
 
     if ($Node.hwnd -ne 0) {
+        $action = ''
         try {
             $acc = [DshCu.Native]::GetAccessible([long]$Node.hwnd)
             $action = [string]$acc.accDefaultAction(0)
-            if ($action.Length -gt 0) {
-                $acc.accDoDefaultAction(0)
-                return 'msaa'
-            }
         } catch { }
+        if ($action.Length -gt 0) {
+            Assert-InputAllowed
+            try { $acc.accDoDefaultAction(0); return 'msaa' } catch { }
+        }
     }
     if ($null -eq $Node.bbox) { Throw-Code 'NO_ACTION' '元素没有可用的 UIA 动作，也没有坐标。' }
     [void](Invoke-PointerClick -Window $Window -Node $Node -X 0 -Y 0 -Button 'left' -Count 1)
@@ -662,6 +696,7 @@ function Invoke-ElementAction {
 
 function Set-WindowForegroundForInput {
     param($Window)
+    Assert-InputAllowed
     $fgBefore = [long][DshCu.Native]::Foreground()
     if ($fgBefore -ne $Window.id) {
         [void][DshCu.Native]::Activate($Window.id)
@@ -679,8 +714,13 @@ function Invoke-TypeAction {
     $fgBefore = [long][DshCu.Native]::Foreground()
     if ($null -ne $Element) { try { $Element.SetFocus() } catch { } }
     $fgBefore = Set-WindowForegroundForInput $Window
+    Assert-InputAllowed
     if ($null -ne $Element) { try { $Element.SetFocus() } catch { } }
     Start-Sleep -Milliseconds 40
+    Assert-InputAllowed
+    if ([long][DshCu.Native]::Foreground() -ne $Window.id) {
+        Throw-Code 'FOCUS_FAILED' '输入前目标窗口已失去焦点；未发送文字。'
+    }
     $sent = [DshCu.Native]::TypeUnicode($Text)
     $expected = $Text.Length * 2
     if ($sent -ne $expected) { Throw-Code 'INPUT_PARTIAL' "Unicode 输入只发送了 $sent/$expected 个事件；可能有部分文字已输入。" }
@@ -722,16 +762,22 @@ function Invoke-KeyAction {
     $targetVk = Get-VirtualKey $target
     $modifierVks = @($modifiers | ForEach-Object { Get-VirtualKey $_ })
     $fgBefore = Set-WindowForegroundForInput $Window
-    foreach ($vk in $modifierVks) {
-        [void][DshCu.Native]::KeyVk($vk, $true)
-        Start-Sleep -Milliseconds 20
-    }
-    [void][DshCu.Native]::KeyVk($targetVk, $true)
-    Start-Sleep -Milliseconds 25
-    [void][DshCu.Native]::KeyVk($targetVk, $false)
-    for ($i = $modifierVks.Count - 1; $i -ge 0; $i--) {
-        [void][DshCu.Native]::KeyVk($modifierVks[$i], $false)
-        Start-Sleep -Milliseconds 20
+    $pressedKeys = New-Object System.Collections.ArrayList
+    try {
+        foreach ($vk in (@($modifierVks) + @($targetVk))) {
+            Assert-InputAllowed
+            if ([long][DshCu.Native]::Foreground() -ne $Window.id) {
+                Throw-Code 'FOCUS_FAILED' '输入前目标窗口已失去焦点；已停止发送后续按键。'
+            }
+            $err = [DshCu.Native]::KeyVk($vk, $true)
+            if ($err -ne 0) { Throw-Code 'INPUT_FAILED' "SendInput key failed win32=$err" }
+            [void]$pressedKeys.Add($vk)
+            Start-Sleep -Milliseconds 20
+        }
+    } finally {
+        for ($index = $pressedKeys.Count - 1; $index -ge 0; $index--) {
+            [void][DshCu.Native]::KeyVk($pressedKeys[$index], $false)
+        }
     }
     Start-Sleep -Milliseconds 120
     return [pscustomobject]@{ via = 'sendinput'; foregroundChanged = (([long][DshCu.Native]::Foreground()) -ne $fgBefore) }
@@ -743,6 +789,7 @@ function Invoke-SetValueAction {
     if (-not $Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern)) {
         Throw-Code 'NO_ACTION' '该元素不支持 ValuePattern，不能 set_value。'
     }
+    Assert-InputAllowed
     $pattern.SetValue([string]$Value)
     Start-Sleep -Milliseconds 120
     return 'uia_value'
@@ -760,9 +807,11 @@ function Invoke-ScrollAction {
         $sx = [int]($Window.bounds[0] + [Math]::Floor($Window.bounds[2] / 2))
         $sy = [int]($Window.bounds[1] + [Math]::Floor($Window.bounds[3] / 2))
     }
-    $pidAt = [DshCu.Native]::WindowPidAtPoint($sx, $sy)
-    if ($pidAt -ne $Window.pid) { Throw-Code 'OCCLUDED' "滚动目标点 ($sx,$sy) 被 pid=$pidAt 的窗口遮挡。" }
-    [void][DshCu.Native]::MoveTo($sx, $sy)
+    if (-not [DshCu.Native]::WindowOwnsPoint($Window.id, $sx, $sy)) {
+        Throw-Code 'OCCLUDED' "滚动目标点 ($sx,$sy) 不属于目标窗口。"
+    }
+    Assert-InputAllowed
+    if (-not [DshCu.Native]::MoveTo($sx, $sy)) { Throw-Code 'INPUT_FAILED' '无法将光标移到滚动目标点。' }
     Start-Sleep -Milliseconds 30
     $delta = 120 * $Amount
     $horizontal = $false
@@ -772,6 +821,7 @@ function Invoke-ScrollAction {
         'right' { $horizontal = $true }
         'left' { $horizontal = $true; $delta = -$delta }
     }
+    Assert-PointerTarget $Window $sx $sy
     $err = [DshCu.Native]::Wheel($delta, $horizontal)
     if ($err -ne 0) { Throw-Code 'INPUT_FAILED' "SendInput wheel failed win32=$err" }
     Start-Sleep -Milliseconds 150
@@ -791,7 +841,10 @@ function Invoke-Input {
     if ($type -eq 'move') {
         $x = [int]$event.x
         $y = [int]$event.y
-        [void][DshCu.Native]::MoveTo([int]($window.bounds[0] + $x), [int]($window.bounds[1] + $y))
+        Assert-InputAllowed
+        if (-not [DshCu.Native]::MoveTo([int]($window.bounds[0] + $x), [int]($window.bounds[1] + $y))) {
+            Throw-Code 'INPUT_FAILED' '无法移动光标。'
+        }
         Start-Sleep -Milliseconds 40
         return [pscustomobject]@{ ok = $true; via = 'pointer'; dispatched = $true; cursor = @([DshCu.Native]::CursorPos()) }
     }
@@ -800,7 +853,7 @@ function Invoke-Input {
     $windowsNow = Get-WindowList
     $new = @($windowsNow | Where-Object { $known -notcontains $_.id })
     if ($new.Count -gt 0) {
-        return [pscustomobject]@{ ok = $false; code = 'NEW_WINDOW'; message = "检测到新窗口 hwnd=$($new[0].id) `"$($new[0].title)`"；动作已中止，未注入任何输入。"; window = $new[0]; windows = $windowsNow }
+        return [pscustomobject]@{ ok = $false; code = 'NEW_WINDOW'; message = "检测到新窗口 hwnd=$($new[0].id) `"$($new[0].title)`"；动作已中止，未注入任何输入。"; window = $new[0]; newWindows = $new; windows = $windowsNow }
     }
     if (-not ($windowsNow | Where-Object { $_.id -eq $windowId })) {
         return [pscustomobject]@{ ok = $false; code = 'WINDOW_GONE'; message = "窗口 hwnd=$windowId 已不存在。" }
@@ -832,6 +885,7 @@ function Invoke-Input {
     $via = ''
     $foregroundChanged = $false
     try {
+        Assert-InputAllowed
         switch ($type) {
             'invoke' {
                 $via = Invoke-ElementAction -Element $element -Node $node -Window $window
@@ -869,20 +923,31 @@ function Invoke-Input {
         if ($message -match 'ElementNotAvailable|element is not available|stale') {
             $latest = $null
             try { $latest = Get-AxResult (Get-Snapshot -WindowId $windowId -MaxNodes $maxNodes -MaxDepth $maxDepth -IncludeOffscreen $includeOffscreen) } catch { }
-        return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '界面在观察之后已经变化；动作未注入任何输入。请使用返回的最新树重新决策。'; latest = (Get-AxResult $fresh) }
+            return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '操作期间控件失效。请重新检查界面，再决定是否重试。'; latest = $latest }
         }
         throw
     }
 
     Start-Sleep -Milliseconds 180
-    $after = Get-Snapshot -WindowId $windowId -MaxNodes $maxNodes -MaxDepth $maxDepth -IncludeOffscreen $includeOffscreen
+    $after = $null
+    $observationError = $null
+    $windowsAfter = $null
+    try {
+        $after = Get-AxResult (Get-Snapshot -WindowId $windowId -MaxNodes $maxNodes -MaxDepth $maxDepth -IncludeOffscreen $includeOffscreen)
+    } catch {
+        $observationError = $_.Exception.Message
+        try { $windowsAfter = Get-WindowList } catch { }
+    }
     return [pscustomobject]@{
         ok                = $true
         via               = $via
         dispatched        = $true
         foregroundChanged = [bool]$foregroundChanged
         cursor            = @([DshCu.Native]::CursorPos())
-        after             = (Get-AxResult $after)
+        after             = $after
+        observationError  = $observationError
+        windows           = $windowsAfter
+        foreground        = [long][DshCu.Native]::Foreground()
     }
 }
 
@@ -952,6 +1017,7 @@ function Get-Diagnose {
 
 function Invoke-Method {
     param([string]$Method, $Params)
+    if ($Method -in @('input', 'activate', 'launch')) { Assert-InputAllowed }
     switch ($Method) {
         'describe' { return Get-Describe }
         'windows' {
@@ -1030,6 +1096,8 @@ function Invoke-Method {
             return [pscustomobject]@{ path = $path; width = $outW; height = $outH; bytes = (Get-Item -LiteralPath $path).Length; gridSize = $gridSize; grid = [bool]$Params.grid; scale = $scale; region = $region }
         }
         'activate' {
+            [void](Get-WindowInfo ([long]$Params.windowId))
+            Assert-InputAllowed
             $fg = [DshCu.Native]::Activate([long]$Params.windowId)
             return [pscustomobject]@{ foreground = [long]$fg; window = [long]$Params.windowId }
         }
@@ -1039,6 +1107,7 @@ function Invoke-Method {
             if ([string]::IsNullOrWhiteSpace($app)) { Throw-Code 'INVALID_ARGS' 'launch 需要 app。' }
             $appArgs = @()
             if ($null -ne $Params.args) { $appArgs = @($Params.args | ForEach-Object { [string]$_ }) }
+            Assert-InputAllowed
             try {
                 if ($appArgs.Count -gt 0) { Start-Process -FilePath $app -ArgumentList $appArgs | Out-Null }
                 else { Start-Process -FilePath $app | Out-Null }
@@ -1049,6 +1118,13 @@ function Invoke-Method {
             return [pscustomobject]@{ app = $app; foreground = [long][DshCu.Native]::Foreground(); windows = Get-WindowList }
         }
         'overlay' { return Invoke-Overlay -Params $Params }
+        'overlay/resume' {
+            [DshCu.OverlaySignal]::Resume()
+            if ($null -ne $script:OverlayProcess -and -not $script:OverlayProcess.HasExited) {
+                return Invoke-Overlay -Params @{ phase = 'resume'; visible = $false }
+            }
+            return
+        }
         'shutdown' { Stop-Overlay; return [pscustomobject]@{ ok = $true } }
         default { Throw-Code 'UNKNOWN_METHOD' "未知方法: $Method" }
     }
@@ -1075,6 +1151,7 @@ while ($true) {
     $request = $null
     try { $request = $line | ConvertFrom-Json } catch { continue }
     $id = $request.id
+    $script:InputGuard = $request.params.inputGuard
     try {
         $result = Invoke-Method -Method ([string]$request.method) -Params $request.params
         $response = [pscustomobject]@{ id = $id; ok = $true; result = $result }
@@ -1087,6 +1164,8 @@ while ($true) {
             $text = $Matches[2]
         }
         $response = [pscustomobject]@{ id = $id; ok = $false; error = [pscustomobject]@{ code = $code; message = $text } }
+    } finally {
+        $script:InputGuard = $null
     }
     try {
         $json = $response | ConvertTo-Json -Depth 40 -Compress

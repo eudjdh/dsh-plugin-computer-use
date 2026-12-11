@@ -114,6 +114,7 @@ namespace DshCu
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
         [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
+        [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
         [DllImport("user32.dll", SetLastError = true)] static extern bool SetCursorPos(int x, int y);
         [DllImport("user32.dll")] static extern bool GetCursorPos(out POINT pt);
         [DllImport("user32.dll", SetLastError = true)] static extern uint SendInput(uint count, INPUT[] inputs, int size);
@@ -277,16 +278,6 @@ namespace DshCu
             return sb.ToString();
         }
 
-        public static int WindowPidAtPoint(int x, int y)
-        {
-            POINT p; p.X = x; p.Y = y;
-            IntPtr h = WindowFromPoint(p);
-            if (h == IntPtr.Zero) return 0;
-            int pid;
-            GetWindowThreadProcessId(h, out pid);
-            return pid;
-        }
-
         public static long Activate(long hwnd)
         {
             IntPtr h = new IntPtr(hwnd);
@@ -319,6 +310,14 @@ namespace DshCu
         }
 
         public static bool MoveTo(int x, int y) { return SetCursorPos(x, y); }
+
+        public static bool WindowOwnsPoint(long hwnd, int x, int y)
+        {
+            const uint root = 2;
+            POINT point = new POINT { X = x, Y = y };
+            IntPtr hit = WindowFromPoint(point);
+            return hit != IntPtr.Zero && GetAncestor(hit, root) == new IntPtr(hwnd);
+        }
 
         public static int Click(int button, int count)
         {
@@ -480,35 +479,40 @@ namespace DshCu
     {
         private static System.Threading.Thread thread;
         private static System.Threading.EventWaitHandle handle;
-        private static string eventName;
+        private static readonly System.Threading.AutoResetEvent resumed = new System.Threading.AutoResetEvent(false);
 
         public static void Start(string name)
         {
             if (thread != null) return;
-            eventName = name;
+            handle = new System.Threading.EventWaitHandle(false, System.Threading.EventResetMode.ManualReset, name);
             thread = new System.Threading.Thread(Run);
             thread.IsBackground = true;
             thread.Name = "dsh-cu-overlay-signal";
             thread.Start();
         }
 
+        public static bool IsStopped()
+        {
+            return handle != null && handle.WaitOne(0);
+        }
+
+        public static void Resume()
+        {
+            if (!IsStopped()) return;
+            handle.Reset();
+            resumed.Set();
+        }
+
         private static void Run()
         {
-            for (int i = 0; i < 60 && handle == null; i++)
-            {
-                try { handle = System.Threading.EventWaitHandle.OpenExisting(eventName); }
-                catch { System.Threading.Thread.Sleep(100); }
-            }
-            if (handle == null) return;
-
             while (true)
             {
                 try
                 {
                     handle.WaitOne();
-                    handle.Reset();
                     System.Console.Out.WriteLine("{\"type\":\"overlay/stop\"}");
                     System.Console.Out.Flush();
+                    resumed.WaitOne();
                 }
                 catch { return; }
             }

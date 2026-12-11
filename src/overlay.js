@@ -129,6 +129,7 @@ export class OverlayStatus {
     this.taskbarBadge = options.taskbarBadge !== false
     this.trayFallback = options.trayFallback !== false
     this.active = false
+    this.awaitingApproval = false
     this.turnStart = 0
     this.steps = []
     this.lastAction = ''
@@ -155,6 +156,7 @@ export class OverlayStatus {
    * @param {any} state
    */
   async acting(action, args, state) {
+    this.awaitingApproval = false
     const description = describe(action, args, state)
     if (!this.active) {
       this.active = true
@@ -220,11 +222,12 @@ export class OverlayStatus {
     const paused = code === 'PAUSED'
     const message = firstLine(error?.text ?? error?.message ?? '操作失败')
     this.active = false
+    this.awaitingApproval = false
     await this.#send({
       phase: paused ? 'paused' : 'error',
       label: paused ? '已暂停' : '已中止',
       detail: paused ? '用户已停止后续操作' : `[${code}] ${truncate(message, 46)}`,
-      meta: paused ? '再次操作前请先恢复' : `第 ${this.steps.length} 步 · ${formatDuration(this.turnStart ? Date.now() - this.turnStart : 0)}`,
+      meta: paused ? '在当前会话发送新消息即可恢复' : `第 ${this.steps.length} 步 · ${formatDuration(this.turnStart ? Date.now() - this.turnStart : 0)}`,
       action: '查看',
       canStop: false,
       target: null,
@@ -237,8 +240,16 @@ export class OverlayStatus {
   }
 
   /** The host turn ended; keep a persistent receipt. */
-  async turnEnded() {
+  async turnEnded(endedEarly) {
+    if (this.awaitingApproval) {
+      await this.approvalEnded(true)
+      return
+    }
     if (!this.active) return
+    if (endedEarly) {
+      await this.failed(null, null, null, { code: 'TURN_ENDED', text: '当前轮次已中止。' })
+      return
+    }
     this.active = false
     const duration = this.turnStart ? Date.now() - this.turnStart : 0
     await this.#send({
@@ -260,11 +271,12 @@ export class OverlayStatus {
   /** The user pressed stop: cancel the turn and hold further computer calls. */
   async stopRequested() {
     this.active = false
+    this.awaitingApproval = false
     await this.#send({
       phase: 'paused',
       label: '已暂停',
-      detail: '已取消当前轮次；后续 computer 调用已暂停',
-      meta: '发送新消息即可恢复',
+      detail: '后续电脑操作已暂停',
+      meta: '在当前会话发送新消息即可恢复',
       action: '查看',
       canStop: false,
       target: null,
@@ -278,6 +290,12 @@ export class OverlayStatus {
 
   /** @param {string} [detail] */
   async waiting(detail) {
+    this.awaitingApproval = true
+    if (!this.active) {
+      this.steps = []
+      this.turnStart = 0
+      this.lastAction = ''
+    }
     const elapsed = this.turnStart ? Date.now() - this.turnStart : 0
     await this.#send({
       phase: 'waiting',
@@ -293,5 +311,18 @@ export class OverlayStatus {
       durationMs: elapsed,
       visible: true,
     })
+  }
+
+  async approvalEnded(cancelled, failed, detail) {
+    if (!this.awaitingApproval) return
+    if (cancelled || failed) {
+      await this.failed(null, null, null, {
+        code: cancelled ? 'APPROVAL_CANCELLED' : 'APPROVAL_DENIED',
+        text: detail || (cancelled ? '等待确认已取消。' : '确认请求未获批准。'),
+      })
+      return
+    }
+    this.awaitingApproval = false
+    await this.#send({ phase: 'hidden', visible: false })
   }
 }

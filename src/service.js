@@ -10,8 +10,8 @@ import { diffNodes, formatDiff, formatObservation, formatWindows } from './core/
 import { validateArgs } from './definition.js'
 import { OverlayStatus } from './overlay.js'
 
-/** Actions that do not change UI and therefore skip the state guards. */
-const READ_ONLY_ACTIONS = new Set(['windows', 'screenshot', 'diagnose', 'move'])
+const INPUT_METHODS = new Set(['input', 'activate', 'launch'])
+const ABORT_MESSAGE = '调用已取消。已送达的输入可能已改变界面，请重新 observe。'
 /** Actions accepted by the tool. */
 const ACTIONS = new Set([
   'observe', 'windows', 'activate', 'click', 'double_click', 'right_click',
@@ -103,7 +103,11 @@ export class ComputerUseService {
     this.overlay = new OverlayStatus(this.backend, this.logger, { taskbarPid: process.pid, ...this.overlayOptions })
     /** @type {any} */
     this.lastAgent = null
-    this.stopped = false
+    this.stopController = new AbortController()
+    this.resumePending = null
+    this.observationEpoch = 0
+    this.overlayRevision = 0
+    this.pendingApproval = null
     /** @type {WeakMap<object, ReturnType<typeof createAgentState>>} */
     this.states = new WeakMap()
     this.anonymous = createAgentState()
@@ -113,13 +117,22 @@ export class ComputerUseService {
    * @param {any} agent
    */
   stateFor(agent) {
-    if (!agent || typeof agent !== 'object') return this.anonymous
-    let state = this.states.get(agent)
-    if (!state) {
+    const hasAgent = agent && typeof agent === 'object'
+    let state = hasAgent ? this.states.get(agent) : this.anonymous
+    if (hasAgent && !state) {
       state = createAgentState()
       this.states.set(agent, state)
     }
+    if (state.observationEpoch !== this.observationEpoch) {
+      state.observationEpoch = this.observationEpoch
+      state.current = null
+      state.lastWindow = undefined
+    }
     return state
+  }
+
+  get stopped() {
+    return this.stopController.signal.aborted
   }
 
   /** Stop the backend. */
@@ -128,18 +141,23 @@ export class ComputerUseService {
   }
 
   /** The host's turn ended: leave a persistent completion receipt on the desktop. */
-  async turnEnded(sessionId) {
+  async turnEnded(sessionId, cancelled = false) {
     if (this.stopped) return
     const active = this.lastAgent?.session?.id
     if (sessionId && active && sessionId !== active) return
-    await this.overlay.turnEnded()
+    this.overlayRevision += 1
+    this.pendingApproval = null
+    await this.overlay.turnEnded(cancelled)
   }
 
   /** A new user turn may resume after an overlay stop. */
   turnStarted(sessionId) {
     const active = this.lastAgent?.session?.id
-    if (sessionId && active && sessionId !== active) return
-    this.stopped = false
+    if (!this.stopped || this.resumePending || (active && sessionId !== active)) return
+    this.resumePending = this.backend.request('overlay/resume').then(
+      () => { this.stopController = new AbortController() },
+      (error) => { this.logger(`overlay resume: ${error instanceof Error ? error.message : String(error)}`) },
+    ).finally(() => { this.resumePending = null })
   }
 
   /**
@@ -191,11 +209,21 @@ export class ComputerUseService {
     }
   }
 
-  /** @param {string} detail */
-  async overlayWaiting(detail) {
-    try { await this.overlay.waiting(detail) } catch (error) {
-      this.logger(`overlay waiting: ${error instanceof Error ? error.message : String(error)}`)
-    }
+  async overlayWaiting(exec, detail) {
+    await this.resumePending
+    if (this.stopped || exec.signal?.aborted) return
+    this.lastAgent = exec.agent ?? null
+    this.overlayRevision += 1
+    this.pendingApproval = exec
+    await this.overlay.waiting(detail)
+  }
+
+  #matchesApproval(exec) {
+    const pending = this.pendingApproval
+    if (!pending) return false
+    if (pending === exec) return true
+    const pendingCall = pending.callId ?? pending.id
+    return pendingCall !== undefined && pendingCall === (exec.callId ?? exec.id) && pending.agent === exec.agent
   }
 
   /**
@@ -205,11 +233,9 @@ export class ComputerUseService {
    * @param {any} result
    */
   async onComputerResult(exec, result) {
-    if (this.stopped || !result?.isError) return
-    const message = result.error?.message ?? result.error?.info?.reason ?? ''
-    if (!/approval|approve|批准|确认|拒绝|denied|rejected|unavailable/i.test(message)) return
-    const state = this.stateFor(exec.agent)
-    await this.overlay.failed('approval', exec.arguments ?? {}, state, { code: 'APPROVAL_DENIED', text: message })
+    if (this.stopped || !this.#matchesApproval(exec)) return
+    this.pendingApproval = null
+    await this.overlay.approvalEnded(exec.signal?.aborted, result?.isError, result?.error?.message)
   }
 
   /**
@@ -218,8 +244,12 @@ export class ComputerUseService {
    */
   async #onOverlayStop() {
     if (this.stopped) return
-    this.stopped = true
+    this.stopController.abort(new ComputerError('ABORTED', ABORT_MESSAGE))
+    this.observationEpoch += 1
+    this.overlayRevision += 1
+    this.pendingApproval = null
     const agent = this.lastAgent
+    const receipt = this.overlay.stopRequested()
     try {
       if (agent && typeof agent.cancel === 'function') {
         await agent.cancel({ kind: 'user' })
@@ -227,7 +257,7 @@ export class ComputerUseService {
     } catch (error) {
       this.logger(`overlay stop: cancel failed: ${error instanceof Error ? error.message : String(error)}`)
     }
-    await this.overlay.stopRequested()
+    await receipt
   }
 
   /**
@@ -257,20 +287,47 @@ export class ComputerUseService {
     if (typeof action !== 'string' || !ACTIONS.has(action)) {
       throw new ComputerError('INVALID_ARGS', `action 必须是 ${[...ACTIONS].join(' | ')} 之一。`)
     }
-    if (exec.signal?.aborted) throw new ComputerError('ABORTED', '调用已取消。')
+    await this.resumePending
+    if (exec.signal?.aborted) throw new ComputerError('ABORTED', ABORT_MESSAGE)
     if (this.stopped) {
-      return { ok: false, code: 'PAUSED', text: '用户已停止；后续 computer 调用已暂停。发送新消息即可恢复。' }
+      return { ok: false, code: 'PAUSED', text: '用户已停止；后续 computer 调用已暂停。在当前会话发送新消息即可恢复。' }
     }
-    this.lastAgent = exec.agent ?? null
     const state = this.stateFor(exec.agent)
+    const observationEpoch = this.observationEpoch
+    if (this.#matchesApproval(exec)) this.pendingApproval = null
+    const overlayRevision = this.pendingApproval ? null : ++this.overlayRevision
+    if (overlayRevision !== null) this.lastAgent = exec.agent ?? null
+    const signal = exec.signal
+      ? AbortSignal.any([exec.signal, this.stopController.signal])
+      : this.stopController.signal
+    const assertActive = () => {
+      if (signal.aborted) throw new ComputerError('ABORTED', ABORT_MESSAGE)
+    }
+    const request = async (method, params, timeoutMs) => {
+      assertActive()
+      try {
+        const result = await this.backend.request(method, params, timeoutMs, { signal, guardInput: INPUT_METHODS.has(method) })
+        assertActive()
+        return result
+      } catch (error) {
+        assertActive()
+        throw error
+      }
+    }
 
-    await this.overlay.acting(action, args, state)
+    if (overlayRevision !== null) await this.overlay.acting(action, args, state)
     try {
-      const result = await this.#dispatch(action, args, state)
-      if (!this.stopped) await this.overlay.after(action, args, state, result)
+      assertActive()
+      const result = await this.#dispatch(action, args, state, request)
+      assertActive()
+      if (overlayRevision === this.overlayRevision) await this.overlay.after(action, args, state, result)
       return result
     } catch (error) {
-      if (!this.stopped) await this.overlay.failed(action, args, state, error)
+      if (observationEpoch === this.observationEpoch) {
+        if (error.code === 'WINDOW_GONE') this.#forgetWindow(state, args.window ?? state.current?.window?.id ?? state.lastWindow)
+        if (['ABORTED', 'POINTER_MOVED', 'BACKEND_TIMEOUT', 'INPUT_PARTIAL'].includes(error.code)) state.current = null
+      }
+      if (overlayRevision === this.overlayRevision) await this.overlay.failed(action, args, state, error)
       throw error
     }
   }
@@ -280,24 +337,24 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #dispatch(action, args, state) {
+  async #dispatch(action, args, state, request) {
     switch (action) {
       case 'observe':
-        return this.#observe(args, state)
+        return this.#observe(args, state, request)
       case 'windows':
-        return this.#windows(state)
+        return this.#windows(state, request)
       case 'activate':
-        return this.#activate(args, state)
+        return this.#activate(args, state, request)
       case 'screenshot':
-        return this.#screenshot(args, state)
+        return this.#screenshot(args, state, request)
       case 'diagnose':
-        return this.#diagnose()
+        return this.#diagnose(request)
       case 'move':
-        return this.#move(args, state)
+        return this.#move(args, state, request)
       case 'launch':
-        return this.#launch(args, state)
+        return this.#launch(args, state, request)
       default:
-        return this.#stateChanging(action, args, state)
+        return this.#stateChanging(action, args, state, request)
     }
   }
 
@@ -305,11 +362,11 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #observe(args, state) {
-    const window = await this.#resolveWindow(args, state)
+  async #observe(args, state, request) {
+    const window = await this.#resolveWindow(args, state, request)
     const maxNodes = clampInt(args.max_nodes, 800, 50, 2000)
     const maxDepth = clampInt(args.max_depth, 30, 2, 60)
-    const result = await this.backend.request('ax', {
+    const result = await request('ax', {
       windowId: window,
       maxNodes,
       maxDepth,
@@ -335,19 +392,22 @@ export class ComputerUseService {
   }
 
   /** @param {any} args @param {any} state */
-  async #launch(args, state) {
-    void state
+  async #launch(args, state, request) {
     const app = String(args.app ?? '').trim()
     if (!app) throw new ComputerError('INVALID_ARGS', 'launch 需要非空 app。')
     const appArgs = Array.isArray(args.args) ? args.args.map(item => String(item)) : []
-    const result = await this.backend.request('launch', { app, args: appArgs }, 30_000)
+    const result = await request('launch', { app, args: appArgs }, 30_000)
+    state.current = null
+    state.lastWindow = undefined
     const lines = [`launched ${result.app} (foreground=${result.foreground})`, formatWindows(result)]
     return { ok: true, text: lines.join('\n') }
   }
 
   /** @param {any} state */
-  async #windows(state) {
-    const result = await this.backend.request('windows')
+  async #windows(state, request) {
+    const result = await request('windows')
+    const live = new Set((result.windows ?? []).map(item => item.id))
+    state.blockedWindows = state.blockedWindows.filter(item => live.has(item.id))
     const lines = [formatWindows(result)]
     if (state.blockedWindows?.length) {
       lines.push(`pending_new_window: ${state.blockedWindows.map(item => `hwnd=${item.id} "${item.title}"`).join('; ')} — 需要先 observe`)
@@ -359,10 +419,14 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #activate(args, state) {
-    const window = await this.#resolveWindow(args, state, true)
-    const result = await this.backend.request('activate', { windowId: window })
+  async #activate(args, state, request) {
+    const window = await this.#resolveWindow(args, state, request)
+    const result = await request('activate', { windowId: window })
     state.current = null
+    state.lastWindow = undefined
+    if (result.foreground !== window) {
+      return this.#failure('FOCUS_FAILED', `无法激活 hwnd=${window}，当前前台 hwnd=${result.foreground ?? 0}。请重新 observe。`, state)
+    }
     state.lastWindow = window
     return {
       ok: true,
@@ -375,12 +439,12 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #screenshot(args, state) {
-    const window = await this.#resolveWindow(args, state, true)
+  async #screenshot(args, state, request) {
+    const window = await this.#resolveWindow(args, state, request)
     const directory = join(tmpdir(), 'dsh-computer-use', 'shots')
     mkdirSync(directory, { recursive: true })
     const path = join(directory, `shot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`)
-    const result = await this.backend.request('screenshot', {
+    const result = await request('screenshot', {
       windowId: window,
       outPath: path,
       grid: args.grid === true,
@@ -395,8 +459,8 @@ export class ComputerUseService {
     }
   }
 
-  async #diagnose() {
-    const report = await this.backend.request('diagnose')
+  async #diagnose(request) {
+    const report = await request('diagnose')
     return { ok: true, text: `diagnose:\n${JSON.stringify(report, null, 2)}` }
   }
 
@@ -404,7 +468,7 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #move(args, state) {
+  async #move(args, state, request) {
     const hasElement = args.element !== undefined
     const hasPoint = args.x !== undefined || args.y !== undefined
     if (hasElement && hasPoint) throw new ComputerError('INVALID_ARGS', 'element 与 x/y 互斥。')
@@ -420,8 +484,8 @@ export class ComputerUseService {
       y = node.bbox[1] + Math.floor(node.bbox[3] / 2) - origin[1]
     }
     if (!isFiniteNumber(x) || !isFiniteNumber(y)) throw new ComputerError('INVALID_ARGS', 'x 和 y 必须同时是数字。')
-    const window = await this.#resolveWindow(args, state, true)
-    const result = await this.backend.request('input', {
+    const window = await this.#resolveWindow(args, state, request)
+    const result = await request('input', {
       windowId: window,
       event: { type: 'move', x, y },
     })
@@ -438,12 +502,12 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #stateChanging(action, args, state) {
-    if (!state.current) {
-      return this.#failure('NO_OBSERVATION', '还没有观察过任何窗口。请先调用 observe，再按返回的 state_id 和元素编号操作。', state)
-    }
+  async #stateChanging(action, args, state, request) {
     if (state.blockedWindows?.length) {
       return this.#failure('NEW_WINDOW', `检测到尚未处理的新窗口：${state.blockedWindows.map(item => `hwnd=${item.id} "${item.title}"`).join('; ')}。动作已中止，未注入任何输入；请先 observe 该窗口。`, state)
+    }
+    if (!state.current) {
+      return this.#failure('NO_OBSERVATION', '还没有观察过任何窗口。请先调用 observe，再按返回的 state_id 和元素编号操作。', state)
     }
     if (args.window !== undefined && args.window !== state.current.window?.id) {
       return this.#failure('STALE_STATE', `window=${args.window} 与当前观察的 hwnd=${state.current.window?.id} 不一致；请先 observe 该窗口。`, state)
@@ -486,7 +550,7 @@ export class ComputerUseService {
 
     const event = this.#buildEvent(action, args, check.node)
     const before = state.current
-    const response = await this.backend.request('input', {
+    const response = await request('input', {
       windowId: before.window.id,
       treeHash: before.treeHash,
       knownWindowIds: (before.windows ?? []).map(item => item.id),
@@ -502,12 +566,21 @@ export class ComputerUseService {
       return this.#backendFailure(response, state, action)
     }
 
-    const after = acceptObservation(state, response.after)
     state.steps += 1
-    {
-      const beforeIds = new Set((before.windows ?? []).map(item => item.id))
-      state.blockedWindows = (after.windows ?? []).filter(item => !beforeIds.has(item.id))
+    const beforeIds = new Set((before.windows ?? []).map(item => item.id))
+    state.blockedWindows = (response.after?.windows ?? response.windows ?? []).filter(item => !beforeIds.has(item.id))
+    if (!response.after) {
+      this.#forgetWindow(state, before.window.id)
+      const windows = response.windows ? `\n${formatWindows({ windows: response.windows, foreground: response.foreground })}` : ''
+      return {
+        ok: args.expect !== 'no_change',
+        code: args.expect === 'no_change' ? 'EXPECTATION_UNVERIFIED' : undefined,
+        via: response.via,
+        dispatched: response.dispatched ?? true,
+        text: `action=${action} via=${response.via} 已送达。操作后未取得目标窗口的新观察，请先 observe。\n${response.observationError ?? ''}${windows}`,
+      }
     }
+    const after = acceptObservation(state, response.after)
     const diff = diffNodes(before.nodes, after.nodes)
     const changed = diff.added.length > 0 || diff.removed.length > 0 || diff.changed > 0
     if (args.expect === 'no_change' && changed) {
@@ -518,6 +591,7 @@ export class ComputerUseService {
         window: after.window?.id,
         changed: true,
         via: response.via,
+        dispatched: response.dispatched ?? true,
         text: `Error: [EXPECTATION_FAILED] 你声明 expect=no_change，但界面发生了变化（+${diff.added.length} -${diff.removed.length} ~${diff.changed}）。\n${this.#actionText(action, args, check.node, response, before, after, diff, changed)}`,
       }
     }
@@ -527,6 +601,7 @@ export class ComputerUseService {
       window: after.window?.id,
       changed,
       via: response.via,
+      dispatched: response.dispatched ?? true,
       text: this.#actionText(action, args, check.node, response, before, after, diff, changed),
     }
   }
@@ -603,19 +678,25 @@ export class ComputerUseService {
         code: response.code,
         state_id: latest.stateId,
         window: latest.window?.id,
-        text: `Error: [${response.code}] ${response.message}\n动作未注入输入；已刷新观察，最新 state_id=${latest.stateId}。\n${formatObservation(latest)}`,
+        text: `Error: [${response.code}] ${response.message}\n已刷新观察，最新 state_id=${latest.stateId}。\n${formatObservation(latest)}`,
       }
     }
     if (response.code === 'NEW_WINDOW' && response.window) {
-      state.blockedWindows = [response.window]
+      state.blockedWindows = response.newWindows ?? [response.window]
       state.current = null
       return this.#failure(response.code, response.message, state, response.windows)
     }
     if (response.code === 'WINDOW_GONE') {
-      state.current = null
+      this.#forgetWindow(state, state.current?.window?.id ?? state.lastWindow)
       return this.#failure(response.code, response.message, state)
     }
     return this.#failure(response.code ?? 'ACTION_FAILED', response.message ?? `${action} 失败。`, state)
+  }
+
+  #forgetWindow(state, window) {
+    if (state.current?.window?.id === window) state.current = null
+    if (state.lastWindow === window) state.lastWindow = undefined
+    state.blockedWindows = state.blockedWindows.filter(item => item.id !== window)
   }
 
   /**
@@ -646,9 +727,9 @@ export class ComputerUseService {
    * Resolve the target window id for an action.
    * @param {any} args
    * @param {any} state
-   * @param {boolean} [allowMissingState]
+   * @param {Function} request
    */
-  async #resolveWindow(args, state, allowMissingState = false) {
+  async #resolveWindow(args, state, request) {
     if (args.window !== undefined) {
       if (!Number.isInteger(args.window) || args.window <= 0) {
         throw new ComputerError('INVALID_ARGS', 'window 必须是正整数 hwnd（来自 windows/observe）。')
@@ -657,11 +738,10 @@ export class ComputerUseService {
     }
     if (state.current?.window?.id) return state.current.window.id
     if (state.lastWindow) return state.lastWindow
-    const result = await this.backend.request('windows')
+    const result = await request('windows')
     if (!result.foreground) {
       throw new ComputerError('NO_FOREGROUND', '没有前台窗口；请先调用 windows 选择一个窗口。')
     }
-    if (!allowMissingState) return result.foreground
     return result.foreground
   }
 }

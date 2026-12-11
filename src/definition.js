@@ -68,6 +68,7 @@ export const OUTPUT_SCHEMA = {
     state_id: { type: 'integer' },
     window: { type: 'integer' },
     changed: { type: 'boolean' },
+    dispatched: { type: 'boolean' },
     via: { type: 'string' },
     count: { type: 'integer' },
   },

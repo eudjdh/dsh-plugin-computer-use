@@ -1,7 +1,9 @@
 /** Resident PowerShell backend client over a JSON-line stdio protocol. */
 
 import { spawn } from 'node:child_process'
-import { statSync } from 'node:fs'
+import { mkdtempSync, rmdirSync, statSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createInterface } from 'node:readline'
 import { BackendError } from '../core/errors.js'
 
@@ -66,8 +68,8 @@ export class BackendClient {
    * @param {number} [timeoutMs]
    * @returns {Promise<any>}
    */
-  request(method, params = {}, timeoutMs = this.timeoutMs) {
-    const run = () => this.#requestNow(method, params, timeoutMs)
+  request(method, params = {}, timeoutMs = this.timeoutMs, { signal, guardInput = false } = {}) {
+    const run = () => this.#requestNow(method, params, timeoutMs, signal, guardInput)
     const task = this.queue.then(run, run)
     this.queue = task.then(() => undefined, () => undefined)
     return task
@@ -199,12 +201,38 @@ export class BackendClient {
    * @param {Record<string, unknown>} params
    * @param {number} timeoutMs
    */
-  async #requestNow(method, params, timeoutMs) {
+  async #requestNow(method, params, timeoutMs, signal, guardInput) {
+    signal?.throwIfAborted()
     await this.#ensureStarted()
+    signal?.throwIfAborted()
     const child = this.child
     if (!child || !child.stdin || this.childExited) {
       throw new BackendError('BACKEND_NOT_RUNNING', 'PowerShell 后端未运行。')
     }
+    const inputGuard = guardInput ? mkdtempSync(join(tmpdir(), 'dsh-cu-input-')) : null
+    let guardRemoved = false
+    const removeGuard = () => {
+      if (!inputGuard || guardRemoved) return
+      try {
+        rmdirSync(inputGuard)
+        guardRemoved = true
+      } catch (error) {
+        this.logger(`[computer-use] input guard cleanup: ${error.message}`)
+      }
+    }
+    signal?.addEventListener('abort', removeGuard, { once: true })
+    try {
+      signal?.throwIfAborted()
+      const result = await this.#exchange(child, method, inputGuard ? { ...params, inputGuard } : params, timeoutMs)
+      signal?.throwIfAborted()
+      return result
+    } finally {
+      signal?.removeEventListener('abort', removeGuard)
+      removeGuard()
+    }
+  }
+
+  #exchange(child, method, params, timeoutMs) {
     const id = ++this.nextId
     const promise = new Promise((resolve, reject) => {
       const timer = setTimeout(() => {

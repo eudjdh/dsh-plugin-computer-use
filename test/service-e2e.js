@@ -103,6 +103,11 @@ try {
   assert.ok(closeButton, 'dialog close button must be observable')
   const closed = await service.execute({ action: 'click', state_id: state.current.stateId, element: closeButton.index }, exec)
   assert.equal(closed.ok, true, JSON.stringify(closed))
+  assert.equal(closed.dispatched, true)
+  assert.equal(closed.state_id, undefined, 'the closed dialog must not have a new observation')
+  assert.equal(state.current, null)
+  const observedParent = await service.execute({ action: 'observe', window: probe.id }, exec)
+  assert.equal(observedParent.ok, true, JSON.stringify(observedParent))
   console.log('dialog closed via:', closed.via)
 
   // 5. Read-only helpers.
