@@ -90,6 +90,9 @@ try {
   assert.equal(opened.ok, true, JSON.stringify(opened))
   const dialog = state.blockedWindows[0]
   assert.ok(dialog, 'new dialog must be pending observation')
+  assert.equal(dialog.title, '')
+  assert.equal(dialog.ownerHwnd, probe.id)
+  assert.equal(dialog.isDialog, true)
   const blocked = await service.execute({ action: 'click', state_id: state.current.stateId, element: button.index }, exec)
   assert.equal(blocked.ok, false)
   assert.equal(blocked.code, 'NEW_WINDOW')

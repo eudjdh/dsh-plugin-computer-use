@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { existsSync } from 'node:fs'
+import { setImmediate as nextTick } from 'node:timers/promises'
 import test from 'node:test'
 import { BackendClient } from '../src/backend/client.js'
 import { BackendError } from '../src/core/errors.js'
@@ -82,6 +83,12 @@ test('the client skips cancelled queued writes and revokes an in-flight input gu
   assert.equal(existsSync(guard), false)
   await assert.rejects(first, { name: 'AbortError' })
   await assert.rejects(second, { name: 'AbortError' })
+  const response = backend.pending.get(id)
+  assert.ok(response, 'the backend must acknowledge before the serialized queue advances')
+  clearTimeout(response.timer)
+  backend.pending.delete(id)
+  response.resolve({})
+  await backend.queue
   assert.equal(writes, 1)
 })
 
@@ -161,4 +168,30 @@ test('write actions require an observation state and launch requires approval', 
   const exec = makeExec()
   assert.equal((await service.execute({ action: 'click', x: 1, y: 1 }, exec)).code, 'INVALID_ARGS')
   assert.equal(service.assessApproval({ action: 'launch', app: 'notepad.exe' }, exec.agent).code, 'launch')
+})
+
+test('a session owns desktop writes until its turn ends while other sessions can observe', async () => {
+  const { service, phases } = createService(async (method) => {
+    if (method === 'ax') return snapshot(target)
+    if (method === 'input') return { ok: true, after: snapshot(target), via: 'pointer' }
+  })
+  const first = makeExec('first')
+  const second = makeExec('second')
+  await service.execute({ action: 'observe', window: target.id }, first)
+  assert.equal((await service.execute(click, first)).ok, true)
+  const count = phases.length
+  assert.equal((await service.execute({ action: 'observe', window: target.id }, second)).ok, true)
+  assert.equal(phases.length, count)
+  assert.equal((await service.execute(click, second)).code, 'DESKTOP_BUSY')
+  await service.turnEnded('first')
+  assert.equal((await service.execute(click, second)).ok, true)
+})
+
+test('wait returns early when its signal is cancelled', async () => {
+  const { service } = createService(async () => {})
+  const controller = new AbortController()
+  const waiting = service.execute({ action: 'wait', duration_ms: 30_000 }, { ...makeExec(), signal: controller.signal })
+  await nextTick()
+  controller.abort()
+  assert.equal((await waiting).code, 'ABORTED')
 })

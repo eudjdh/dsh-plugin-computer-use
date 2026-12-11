@@ -19,7 +19,6 @@ param(
 $ErrorActionPreference = 'Stop'
 try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false } catch { }
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false } catch { }
-$script:Utf8Bom = New-Object System.Text.UTF8Encoding -ArgumentList $true
 $script:Root = Split-Path -Parent $PSCommandPath
 $script:Version = '0.1.0'
 $script:HelperMode = 'none'
@@ -29,8 +28,10 @@ $script:OverlayProcess = $null
 $script:OverlayWriter = $null
 $script:OverlayPid = 0
 $script:InputGuard = $null
+$script:InputWindow = $null
 $script:OverlayStopEventName = 'DshCuStop-' + $PID
-$script:OverlayExe = Join-Path (Join-Path ([IO.Path]::GetTempPath()) 'dsh-cu-overlay') 'overlay.exe'
+$script:CacheRoot = Join-Path ([IO.Path]::GetTempPath()) 'dsh-cu-build'
+$script:OverlayExe = $null
 
 function Write-Log {
     param([string]$Message)
@@ -42,6 +43,39 @@ function Write-Log {
 function Throw-Code {
     param([string]$Code, [string]$Message)
     throw ($Code + '|' + $Message)
+}
+
+function Get-BuildDirectory {
+    param([string]$Kind, [string[]]$Paths)
+    $hash = ($Paths | ForEach-Object { (Get-FileHash -LiteralPath $_ -Algorithm SHA256).Hash }) -join '-'
+    $arch = [IntPtr]::Size
+    $dir = Join-Path $script:CacheRoot "$Kind-$arch-$hash"
+    [void](New-Item -ItemType Directory -Force -Path $dir)
+    foreach ($old in @(Get-ChildItem -LiteralPath $script:CacheRoot -Directory -ErrorAction SilentlyContinue)) {
+        if ($old.FullName -ne $dir -and $old.Name -match '^(helper|overlay)-[48]-[0-9A-F-]+$' -and
+            $old.LastWriteTimeUtc -lt [DateTime]::UtcNow.AddDays(-7)) {
+            Remove-Item -LiteralPath $old.FullName -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    [IO.Directory]::SetLastWriteTimeUtc($dir, [DateTime]::UtcNow)
+    return $dir
+}
+
+function Invoke-Compiler {
+    param([string]$Compiler, [string]$OutputPath, [string[]]$Arguments, [string]$ErrorCode)
+    if (Test-Path -LiteralPath $OutputPath) { return }
+    $temp = "$OutputPath.$([Guid]::NewGuid().ToString('N')).tmp"
+    try {
+        $compilerOutput = & $Compiler @Arguments ('/out:' + $temp) 2>&1
+        if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $temp)) {
+            Throw-Code $ErrorCode (($compilerOutput | Out-String).Trim())
+        }
+        try { [IO.File]::Move($temp, $OutputPath) } catch {
+            if (-not (Test-Path -LiteralPath $OutputPath)) { throw }
+        }
+    } finally {
+        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+    }
 }
 
 # ---------------------------------------------------------------- C# helper
@@ -60,15 +94,8 @@ try {
     $csc = $cscCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
     if (-not $csc) { throw ('no C# compiler: ' + $script:AddTypeError) }
     $script:Csc = $csc
-    $temp = Join-Path ([IO.Path]::GetTempPath()) 'dsh-cu-backend'
-    New-Item -ItemType Directory -Force -Path $temp | Out-Null
-    $csFile = Join-Path $temp 'helper.cs'
-    $dllFile = Join-Path $temp 'DshCu.dll'
-    [IO.File]::WriteAllText($csFile, $source, $script:Utf8Bom)
-    if (Test-Path -LiteralPath $dllFile) { Remove-Item -LiteralPath $dllFile -Force -ErrorAction SilentlyContinue }
-    $cscArgs = @('/nologo', '/target:library', '/optimize+', ('/out:' + $dllFile), '/r:System.dll', '/r:System.Drawing.dll', $csFile)
-    $compilerOutput = & $csc @cscArgs 2>&1
-    if (-not (Test-Path -LiteralPath $dllFile)) { throw ('csc failed: ' + (($compilerOutput | Out-String).Trim())) }
+    $dllFile = Join-Path (Get-BuildDirectory 'helper' @($csPath)) 'DshCu.dll'
+    Invoke-Compiler $csc $dllFile @('/nologo', '/target:library', '/optimize+', '/r:System.dll', '/r:System.Drawing.dll', $csPath) 'HELPER_COMPILE'
     [Reflection.Assembly]::Load([IO.File]::ReadAllBytes($dllFile)) | Out-Null
     $script:HelperMode = 'csc'
 }
@@ -76,6 +103,7 @@ try {
 Add-Type -AssemblyName UIAutomationClient -ErrorAction Stop
 $script:SetDpiError = [DshCu.Native]::SetPerMonitorV2()
 $script:Dpi = [DshCu.Native]::Awareness()
+[DshCu.WindowEvents]::Start()
 
 # ---------------------------------------------------------------- overlay process
 function Get-OverlayCsc {
@@ -115,26 +143,15 @@ function Build-Overlay {
     $source = Join-Path $script:Root 'overlay.cs'
     $manifest = Join-Path $script:Root 'overlay.manifest'
     if (-not (Test-Path -LiteralPath $source)) { Throw-Code 'OVERLAY_SOURCE' 'overlay.cs does not exist.' }
-    $dir = Split-Path -Parent $script:OverlayExe
-    New-Item -ItemType Directory -Force -Path $dir | Out-Null
-    if (Test-Path -LiteralPath $script:OverlayExe) {
-        $sourceTime = (Get-Item -LiteralPath $source).LastWriteTimeUtc
-        $exeTime = (Get-Item -LiteralPath $script:OverlayExe).LastWriteTimeUtc
-        $fresh = $exeTime -ge $sourceTime
-        if ($fresh -and (Test-Path -LiteralPath $manifest)) {
-            $fresh = $exeTime -ge (Get-Item -LiteralPath $manifest).LastWriteTimeUtc
-        }
-        if ($fresh) { return }
-    }
+    $paths = @($source)
+    if (Test-Path -LiteralPath $manifest) { $paths += $manifest }
+    $script:OverlayExe = Join-Path (Get-BuildDirectory 'overlay' $paths) 'overlay.exe'
     $csc = Get-OverlayCsc
     $references = Get-OverlayReferences
-    $compilerArgs = @('/nologo', '/target:winexe', '/optimize+', ('/out:' + $script:OverlayExe)) + ($references | ForEach-Object { '/r:' + $_ })
+    $compilerArgs = @('/nologo', '/target:winexe', '/optimize+') + ($references | ForEach-Object { '/r:' + $_ })
     if (Test-Path -LiteralPath $manifest) { $compilerArgs += ('/win32manifest:' + $manifest) }
     $compilerArgs += @($source)
-    $compilerOutput = & $csc @compilerArgs 2>&1
-    if (-not (Test-Path -LiteralPath $script:OverlayExe)) {
-        Throw-Code 'OVERLAY_COMPILE' ('overlay compile failed: ' + (($compilerOutput | Out-String).Trim()))
-    }
+    Invoke-Compiler $csc $script:OverlayExe $compilerArgs 'OVERLAY_COMPILE'
 }
 
 function Start-Overlay {
@@ -220,6 +237,9 @@ function Get-WindowInfo {
         bounds      = @([int]$record.X, [int]$record.Y, [int]$record.W, [int]$record.H)
         minimized   = [bool]$record.Minimized
         foreground  = [bool]$record.Foreground
+        generation  = [DshCu.WindowEvents]::VersionFor($WindowId)
+        backendPid  = $PID
+        visible     = [bool]$record.Visible
         integrity   = [string]$record.Integrity
     }
 }
@@ -284,7 +304,7 @@ function Get-MsaaSnapshot {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $truncated = $false
     $stack = New-Object System.Collections.Stack
-        $stack.Push(@($acc, 0, '0'))
+    $stack.Push(@($acc, 0, '0'))
 
     while ($stack.Count -gt 0) {
         if ($nodes.Count -ge $MaxNodes -or $watch.ElapsedMilliseconds -gt 8000) { $truncated = $true; break }
@@ -337,6 +357,7 @@ function Get-MsaaSnapshot {
                 actions      = @($actions)
                 elementId    = $elementId
                 isPassword   = (($state -band 0x20000000) -ne 0)
+                focused      = (($state -band 0x4) -ne 0)
             })
         [void]$elements.Add($obj)
 
@@ -346,6 +367,8 @@ function Get-MsaaSnapshot {
         if ($offscreen) { $line += ' offscreen' }
         if (($state -band 0x1) -ne 0) { $line += ' disabled' }
         if ($actions.Count -gt 0) { $line += ' actionable' }
+        if (($state -band 0x20000000) -ne 0) { $line += ' password' }
+        $line += ' ref=' + $elementId
         [void]$lines.Add($line)
 
         $count = 0
@@ -422,7 +445,7 @@ function Get-Snapshot {
     # unnamed structural Panes/Groups are noise and are skipped.
     $all = $null
     try { $all = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition) } catch { }
-    if ($null -eq $all) { Throw-Code 'AX_FAILED' '绐楀彛鐨?UIA 鏍戜笉鍙銆' }
+    if ($null -eq $all) { return Get-MsaaSnapshot -WindowId $WindowId -Window $window -MaxNodes $MaxNodes -MaxDepth $MaxDepth -IncludeOffscreen $IncludeOffscreen }
 
     $allElements = New-Object System.Collections.ArrayList
     [void]$allElements.Add($root)
@@ -462,6 +485,8 @@ function Get-Snapshot {
         try { $framework = [string]$current.FrameworkId } catch { }
         $isPassword = $false
         try { $isPassword = [bool]$current.IsPassword } catch { }
+        $focused = $false
+        try { $focused = [bool]$current.HasKeyboardFocus } catch { }
         $runtimeId = ''
         try { $runtimeId = (($element.GetRuntimeId() | ForEach-Object { [string]$_ }) -join '.') } catch { }
         $elementId = if ($runtimeId.Length -gt 0) { 'uia:' + $runtimeId } else { 'uia:' + $automationId + ':' + $className + ':' + $i }
@@ -490,6 +515,7 @@ function Get-Snapshot {
                 actions      = @($actions)
                 elementId    = $elementId
                 isPassword   = $isPassword
+                focused      = $focused
             })
         [void]$elements.Add($element)
 
@@ -503,6 +529,8 @@ function Get-Snapshot {
         if ($offscreen) { $line += ' offscreen' }
         if (-not $enabled) { $line += ' disabled' }
         if ($actionable) { $line += ' actionable' }
+        if ($isPassword) { $line += ' password' }
+        $line += ' ref=' + $elementId
         [void]$lines.Add($line)
     }    $watch.Stop()
 
@@ -583,6 +611,10 @@ function Assert-InputAllowed {
     if ([DshCu.OverlaySignal]::IsStopped() -or
         ($script:InputGuard -and -not [IO.Directory]::Exists($script:InputGuard))) {
         Throw-Code 'ABORTED' '已取消，停止发送后续输入。已送达的输入可能已改变界面，请重新 observe。'
+    }
+    if ($null -ne $script:InputWindow -and
+        [DshCu.WindowEvents]::VersionFor($script:InputWindow.id) -ne $script:InputWindow.generation) {
+        Throw-Code 'STALE_STATE' '目标窗口或所属对话框已变化，请重新 observe。'
     }
 }
 
@@ -736,17 +768,21 @@ function Set-WindowForegroundForInput {
 }
 
 function Invoke-TypeAction {
-    param($Element, $Node, $Window, [string]$Text)
-    $fgBefore = [long][DshCu.Native]::Foreground()
-    if ($null -ne $Element) { try { $Element.SetFocus() } catch { } }
+    param($Element, $Node, $Window, [string]$Text, [bool]$Approved)
     $fgBefore = Set-WindowForegroundForInput $Window
     Assert-InputAllowed
-    if ($null -ne $Element) { try { $Element.SetFocus() } catch { } }
+    $uiaTarget = $Element -is [System.Windows.Automation.AutomationElement]
+    if ($uiaTarget) {
+        try { $Element.SetFocus() } catch { Throw-Code 'FOCUS_FAILED' '指定的元素无法取得焦点。' }
+    }
     Start-Sleep -Milliseconds 40
     Assert-InputAllowed
-    if ([long][DshCu.Native]::Foreground() -ne $Window.id) {
-        Throw-Code 'FOCUS_FAILED' '输入前目标窗口已失去焦点；未发送文字。'
+    $focused = $true
+    if ($uiaTarget) { try { $focused = [bool]$Element.Current.HasKeyboardFocus } catch { $focused = $false } }
+    if ([long][DshCu.Native]::Foreground() -ne $Window.id -or -not $focused) {
+        Throw-Code 'FOCUS_FAILED' '输入前目标窗口或控件已失去焦点；未发送文字。'
     }
+    Assert-FocusedFieldAllowed $Approved
     $sent = [DshCu.Native]::TypeUnicode($Text)
     $expected = $Text.Length * 2
     if ($sent -ne $expected) { Throw-Code 'INPUT_PARTIAL' "Unicode 输入只发送了 $sent/$expected 个事件；可能有部分文字已输入。" }
@@ -775,7 +811,7 @@ function Get-VirtualKey {
 }
 
 function Invoke-KeyAction {
-    param($Keys, $Window)
+    param($Keys, $Window, [bool]$Approved)
     $flat = New-Object System.Collections.ArrayList
     foreach ($key in $Keys) {
         foreach ($part in ([string]$key -split '\+')) {
@@ -788,6 +824,7 @@ function Invoke-KeyAction {
     $targetVk = Get-VirtualKey $target
     $modifierVks = @($modifiers | ForEach-Object { Get-VirtualKey $_ })
     $fgBefore = Set-WindowForegroundForInput $Window
+    Assert-FocusedFieldAllowed $Approved
     $pressedKeys = New-Object System.Collections.ArrayList
     try {
         foreach ($vk in (@($modifierVks) + @($targetVk))) {
@@ -807,6 +844,14 @@ function Invoke-KeyAction {
     }
     Start-Sleep -Milliseconds 120
     return [pscustomobject]@{ via = 'sendinput'; foregroundChanged = (([long][DshCu.Native]::Foreground()) -ne $fgBefore) }
+}
+
+function Assert-FocusedFieldAllowed {
+    param([bool]$Approved)
+    if ($Approved) { return }
+    $isPassword = $false
+    try { $isPassword = [bool][System.Windows.Automation.AutomationElement]::FocusedElement.Current.IsPassword } catch { }
+    if ($isPassword) { Throw-Code 'APPROVAL_REQUIRED' '当前焦点在密码字段。请重新 observe，交由用户确认。' }
 }
 
 function Invoke-SetValueAction {
@@ -897,14 +942,18 @@ function Invoke-Input {
     $window = Get-WindowInfo $windowId
     if ($window.minimized) { Throw-Code 'WINDOW_MINIMIZED' '窗口已最小化；先 activate，再 observe。' }
 
-    if (($Params.windowPid -and [int]$Params.windowPid -ne $window.pid) -or
+    if (($Params.backendPid -and [int]$Params.backendPid -ne $PID) -or
+        ($null -ne $Params.windowGeneration -and [long]$Params.windowGeneration -ne $window.generation) -or
+        ($Params.windowPid -and [int]$Params.windowPid -ne $window.pid) -or
         ($Params.windowBounds -and (($Params.windowBounds -join ',') -ne ($window.bounds -join ',')))) {
         return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '窗口身份或范围已变化。请重新 observe。' }
     }
 
     $known = @($Params.knownWindowIds | ForEach-Object { [long]$_ })
     $windowsNow = Get-WindowList
-    $new = @($windowsNow | Where-Object { $known -notcontains $_.id })
+    $new = @($windowsNow | Where-Object {
+        $known -notcontains $_.id -and ($_.title -or $_.foreground -or $_.isDialog -or $_.pid -eq $window.pid)
+    })
     if ($new.Count -gt 0) {
         return [pscustomobject]@{ ok = $false; code = 'NEW_WINDOW'; message = "检测到新窗口 hwnd=$($new[0].id) `"$($new[0].title)`"；动作已中止，未注入任何输入。"; window = $new[0]; newWindows = $new; windows = $windowsNow }
     }
@@ -932,6 +981,9 @@ function Invoke-Input {
         if ($Params.elementRole -and $node.role -ne [string]$Params.elementRole) {
         return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '界面在观察之后已经变化；动作未注入任何输入。请使用返回的最新树重新决策。'; latest = (Get-AxResult $fresh) }
         }
+        if ($node.isPassword -and -not $Params.approved -and $type -in @('type', 'key', 'setValue', 'perform')) {
+            Throw-Code 'APPROVAL_REQUIRED' '目标是受保护字段，需要用户确认。'
+        }
         if ($Params.elementId -and $node.elementId -cne [string]$Params.elementId) {
             return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '元素身份已变化；未发送输入。'; latest = (Get-AxResult $fresh) }
         }
@@ -942,6 +994,8 @@ function Invoke-Input {
     $foregroundChanged = $false
     $foregroundRestored = $false
     $foregroundBefore = [long][DshCu.Native]::Foreground()
+    $foregroundVersion = [DshCu.WindowEvents]::ForegroundVersion()
+    $script:InputWindow = $window
     try {
         Assert-InputAllowed
         switch ($type) {
@@ -955,13 +1009,13 @@ function Invoke-Input {
             }
             'type' {
                 $text = [string]$event.text
-                $typed = Invoke-TypeAction -Element $element -Node $node -Window $window -Text $text
+                $typed = Invoke-TypeAction -Element $element -Node $node -Window $window -Text $text -Approved ([bool]$Params.approved)
                 $via = $typed.via
                 $foregroundChanged = $typed.foregroundChanged
             }
             'key' {
                 $keys = @($event.keys | ForEach-Object { [string]$_ })
-                $pressed = Invoke-KeyAction -Keys $keys -Window $window
+                $pressed = Invoke-KeyAction -Keys $keys -Window $window -Approved ([bool]$Params.approved)
                 $via = $pressed.via
                 $foregroundChanged = $pressed.foregroundChanged
             }
@@ -994,6 +1048,8 @@ function Invoke-Input {
             return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '操作期间控件失效。请重新检查界面，再决定是否重试。'; latest = $latest }
         }
         throw
+    } finally {
+        $script:InputWindow = $null
     }
 
     Start-Sleep -Milliseconds 180
@@ -1002,6 +1058,7 @@ function Invoke-Input {
     $observationCode = $null
     $windowsAfter = $null
     try {
+        if (-not (Get-WindowInfo $windowId).visible) { Throw-Code 'WINDOW_GONE' '操作后窗口已关闭或隐藏。' }
         $after = Get-AxResult (Get-Snapshot -WindowId $windowId -MaxNodes $maxNodes -MaxDepth $maxDepth -IncludeOffscreen $includeOffscreen)
     } catch {
         $observationError = $_.Exception.Message
@@ -1011,6 +1068,7 @@ function Invoke-Input {
     if ($Params.restoreForeground -and $type -in @('type', 'key') -and $foregroundBefore -gt 0 -and
         $foregroundBefore -ne $windowId -and [DshCu.Native]::IsWindowAlive($foregroundBefore) -and
         [DshCu.Native]::Foreground() -eq $windowId -and -not [DshCu.OverlaySignal]::IsStopped() -and
+        [DshCu.WindowEvents]::ForegroundVersion() -le ($foregroundVersion + 1) -and
         (-not $script:InputGuard -or [IO.Directory]::Exists($script:InputGuard))) {
         $foregroundRestored = [DshCu.Native]::Activate($foregroundBefore) -eq $foregroundBefore
         if (-not $foregroundRestored) { Write-Log "foreground restore failed hwnd=$foregroundBefore" }
@@ -1128,7 +1186,7 @@ function Invoke-Method {
                     if ($rw -gt 0 -and $rh -gt 0 -and $rx -ge 0 -and $ry -ge 0 -and ($rx + $rw) -le $bmp.Width -and ($ry + $rh) -le $bmp.Height) {
                         $crop = $bmp.Clone((New-Object System.Drawing.Rectangle($rx, $ry, $rw, $rh)), $bmp.PixelFormat)
                         $bmp.Dispose(); $bmp = $crop; $region = @($rx, $ry, $rw, $rh)
-                    }
+                    } else { Throw-Code 'INVALID_ARGS' '截图区域必须完整位于目标窗口内。' }
                 }
                 if ($scale -ne 1.0) {
                     $nw = [int]($bmp.Width * $scale); $nh = [int]($bmp.Height * $scale)

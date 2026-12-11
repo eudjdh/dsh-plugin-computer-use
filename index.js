@@ -25,6 +25,13 @@ const skillPath = fileURLToPath(new URL('./skill/SKILL.md', import.meta.url))
  */
 export function apply(ctx, config = {}) {
   const logger = ctx.logger
+  let attachments
+  if (config.inlineScreenshots === true) {
+    ctx.inject(['attachments'], (scope) => scope.effect(() => {
+      attachments = scope.get('attachments')
+      return () => { attachments = undefined }
+    }))
+  }
   const service = new ComputerUseService({
     backendPath,
     cwd: process.cwd(),
@@ -36,15 +43,13 @@ export function apply(ctx, config = {}) {
     },
     restoreForeground: config.restoreForeground !== false,
     attachScreenshot: config.inlineScreenshots === true
-      ? (image) => ctx.get('attachments')?.saveImage(image)
+      ? (image) => attachments?.saveImage(image)
       : undefined,
   })
 
   ctx.effect(() => ctx.tools.register({
     ...TOOL_DEFINITION,
-    async execute(args, exec) {
-      return service.execute(args, exec)
-    },
+    async execute(args, exec) { return service.execute(args, exec) },
   }))
 
   // D10/D18: destructive or sensitive actions become a pipeline `ask`, so the

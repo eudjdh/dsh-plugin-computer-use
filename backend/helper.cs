@@ -5,6 +5,7 @@ using System.Drawing;
 using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading;
 
 namespace DshCu
 {
@@ -92,6 +93,117 @@ namespace DshCu
         public bool Minimized;
         public bool Visible;
         public bool Foreground;
+    }
+
+    // WinEvent notifications complement the synchronous window enumeration.
+    // The foreground hook also lets a focus restore detect an intervening switch.
+    public static class WindowEvents
+    {
+        private const uint ForegroundEvent = 0x0003, DialogStart = 0x0010, DialogEnd = 0x0011;
+        private const uint Create = 0x8000, Destroy = 0x8001;
+        private static readonly object gate = new object();
+        private static readonly Queue<Change> changes = new Queue<Change>();
+        private static readonly WinEventProc callback = OnEvent;
+        private static long sequence;
+        private static long foregroundVersion;
+        private static bool started;
+
+        private struct Change
+        {
+            public long Window, Version;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct MSG
+        {
+            public IntPtr Hwnd;
+            public uint Message;
+            public UIntPtr WParam;
+            public IntPtr LParam;
+            public uint Time;
+            public POINT Position;
+            public uint Private;
+        }
+
+        private delegate void WinEventProc(IntPtr hook, uint evt, IntPtr hwnd, int objectId, int childId, uint threadId, uint time);
+        [DllImport("user32.dll")] private static extern IntPtr SetWinEventHook(uint min, uint max, IntPtr module, WinEventProc proc, uint pid, uint thread, uint flags);
+        [DllImport("user32.dll")] private static extern bool UnhookWinEvent(IntPtr hook);
+        [DllImport("user32.dll", EntryPoint = "GetMessageW")]
+        private static extern int GetMessage(out MSG message, IntPtr hwnd, uint min, uint max);
+        [DllImport("user32.dll", EntryPoint = "DispatchMessageW")]
+        private static extern IntPtr DispatchMessage(ref MSG message);
+        [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
+
+        public static void Start()
+        {
+            lock (gate)
+            {
+                if (started) return;
+                started = true;
+                var worker = new Thread(Run) { IsBackground = true, Name = "dsh-cu-window-events" };
+                worker.Start();
+            }
+        }
+
+        private static void Run()
+        {
+            var handles = new[] {
+                SetWinEventHook(ForegroundEvent, ForegroundEvent, IntPtr.Zero, callback, 0, 0, 0),
+                SetWinEventHook(DialogStart, DialogEnd, IntPtr.Zero, callback, 0, 0, 0),
+                SetWinEventHook(Create, Destroy, IntPtr.Zero, callback, 0, 0, 0),
+            };
+            try
+            {
+                MSG message;
+                while (GetMessage(out message, IntPtr.Zero, 0, 0) > 0) DispatchMessage(ref message);
+            }
+            finally
+            {
+                foreach (IntPtr handle in handles)
+                    if (handle != IntPtr.Zero) UnhookWinEvent(handle);
+            }
+        }
+
+        private static void OnEvent(IntPtr hook, uint evt, IntPtr hwnd, int objectId, int childId, uint threadId, uint time)
+        {
+            if (hwnd == IntPtr.Zero || objectId != 0 || childId != 0) return;
+            lock (gate)
+            {
+                if (evt == ForegroundEvent)
+                {
+                    foregroundVersion++;
+                    return;
+                }
+                Record((long)hwnd);
+                if (evt == DialogStart || evt == DialogEnd)
+                {
+                    IntPtr owner = GetAncestor(hwnd, 3);
+                    if (owner != IntPtr.Zero && owner != hwnd) Record((long)owner);
+                }
+            }
+        }
+
+        private static void Record(long window)
+        {
+            changes.Enqueue(new Change { Window = window, Version = ++sequence });
+            if (changes.Count > 2048) changes.Dequeue();
+        }
+
+        public static long VersionFor(long hwnd)
+        {
+            lock (gate)
+            {
+                long version = 0;
+                foreach (Change change in changes)
+                    if (change.Window == hwnd) version = change.Version;
+                return version;
+            }
+        }
+
+        public static long ForegroundVersion()
+        {
+            lock (gate) return foregroundVersion;
+        }
     }
 
     public static class Native
@@ -336,7 +448,12 @@ namespace DshCu
                 inputs[1].type = 0;
                 inputs[1].U.mi.dwFlags = up;
                 uint sent = SendInput(2, inputs, Marshal.SizeOf(typeof(INPUT)));
-                if (sent != 2) return Marshal.GetLastWin32Error();
+                if (sent != 2)
+                {
+                    int error = InputError();
+                    if (sent == 1) Button(button, false);
+                    return error;
+                }
                 if (i + 1 < count) System.Threading.Thread.Sleep(50);
             }
             return 0;
@@ -352,7 +469,7 @@ namespace DshCu
             inputs[0].type = 0;
             inputs[0].U.mi.dwFlags = flag;
             uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
-            return sent == 1 ? 0 : Marshal.GetLastWin32Error();
+            return sent == 1 ? 0 : InputError();
         }
 
         public static int Wheel(int delta, bool horizontal)
@@ -362,7 +479,7 @@ namespace DshCu
             inputs[0].U.mi.mouseData = delta;
             inputs[0].U.mi.dwFlags = horizontal ? 0x01000 : 0x0800;
             uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
-            return sent == 1 ? 0 : Marshal.GetLastWin32Error();
+            return sent == 1 ? 0 : InputError();
         }
 
         public static int KeyVk(int vk, bool down)
@@ -372,7 +489,13 @@ namespace DshCu
             inputs[0].U.ki.wVk = (short)vk;
             inputs[0].U.ki.dwFlags = down ? 0 : 0x0002;
             uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
-            return sent == 1 ? 0 : Marshal.GetLastWin32Error();
+            return sent == 1 ? 0 : InputError();
+        }
+
+        private static int InputError()
+        {
+            int error = Marshal.GetLastWin32Error();
+            return error == 0 ? -1 : error;
         }
 
         public static int TypeUnicode(string text)

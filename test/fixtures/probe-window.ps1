@@ -68,17 +68,16 @@ $btn.Add_Click({
 $btnDialog.Add_Click({
         if ($null -eq $script:dialog -or $script:dialog.IsDisposed) {
             $script:dialog = New-Object System.Windows.Forms.Form
-            $script:dialog.Text = 'DSH CU Dialog'
             $script:dialog.StartPosition = 'Manual'
             $script:dialog.Bounds = New-Object System.Drawing.Rectangle 880, 260, 380, 200
             $script:dialog.TopMost = $true
             $close = New-Object System.Windows.Forms.Button
             $close.Text = 'Close Dialog'
             $close.Bounds = New-Object System.Drawing.Rectangle 30, 50, 150, 40
-            $close.Add_Click({ $script:dialog.Hide() })
+            $close.Add_Click({ $script:dialog.Close() })
             $script:dialog.Controls.Add($close)
         }
-        $script:dialog.Show()
+        $script:dialog.Show($form)
         Save-State
     })
 

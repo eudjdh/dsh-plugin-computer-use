@@ -145,7 +145,7 @@ try {
     event: { type: 'invoke' },
   })
   assert.equal(opened.ok, true, JSON.stringify(opened))
-  const dialog = opened.after.windows.find((window) => window.title === 'DSH CU Dialog')
+  const dialog = opened.after.windows.find((window) => window.ownerHwnd === probe.id && window.isDialog && !window.title)
   assert.ok(dialog, 'dialog window should be visible after opening')
   console.log('dialog opened:', dialog.id)
 

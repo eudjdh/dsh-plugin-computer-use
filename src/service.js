@@ -17,6 +17,15 @@ const ABORT_MESSAGE = '调用已取消。已送达的输入可能已改变界面
 const SHOTS_ROOT = join(tmpdir(), 'dsh-computer-use', 'shots')
 const SHOT_TTL_MS = 24 * 60 * 60 * 1000
 
+function isRelevantWindow(window, target) {
+  return window.title || window.foreground || window.isDialog || (target?.pid !== undefined && window.pid === target.pid)
+}
+
+function newWindowsSince(before, windows) {
+  const beforeIds = new Set((before.windows ?? []).map(item => item.id))
+  return (windows ?? []).filter(item => !beforeIds.has(item.id) && isRelevantWindow(item, before.window))
+}
+
 function approval(code, zh, en, target) {
   const suffix = target ? ` (${String(target).slice(0, 160)})` : ''
   const reason = `需要你的确认：${zh}${suffix}`
@@ -184,7 +193,9 @@ export class ComputerUseService {
   assessApproval(args, agent) {
     const action = args?.action
     if (validateArgs(args)) return null
-    if (action === 'launch') return approval('launch', '启动程序或打开资源', 'launch', args.app)
+    if (action === 'launch') {
+      return approval('launch', '启动程序或打开资源', 'launch', [args.app, ...(args.args ?? [])].join(' '))
+    }
     if (!['click', 'double_click', 'right_click', 'drag', 'type', 'set_value', 'key', 'perform_action'].includes(action)) return null
     const state = this.stateFor(agent)
     const snapshot = state.current
@@ -199,11 +210,12 @@ export class ComputerUseService {
     if (['click', 'double_click', 'right_click', 'drag'].includes(action) && args.element === undefined) {
       return approval('coordinates', '操作未识别的屏幕坐标', 'act at unrecognized coordinates', windowTitle)
     }
-    const keys = (args.keys ?? []).flatMap(key => key.toLowerCase().split('+').map(part => part.trim()))
-    if (action === 'key' && (keys.at(-1) === 'enter' || keys.at(-1) === 'delete' ||
-        (keys.includes('ctrl') && keys.at(-1) === 's'))) {
+    const keys = (args.keys ?? []).flatMap(key => key.toLowerCase().split('+')).map(key => key.trim()).filter(Boolean)
+    if (action === 'key' && (['enter', 'return', 'delete', 'del'].includes(keys.at(-1)) ||
+        ((keys.includes('ctrl') || keys.includes('control')) && keys.at(-1) === 's'))) {
       return approval('shortcut', '使用提交、保存或删除按键', 'submit, save or delete with shortcut', windowTitle)
     }
+    if (action === 'type' && !node) return approval('unknown_input', '向未识别的输入字段写入内容', 'type into an unidentified field', windowTitle)
     const hit = APPROVAL_PATTERNS.find(item => item.re.test([node?.name, node?.automationId, windowTitle].filter(Boolean).join('\n')))
     if (!hit) return null
     return approval(hit.code, hit.label, hit.en, node?.name || windowTitle)
@@ -303,8 +315,10 @@ export class ComputerUseService {
     }
     const control = writes ? this.control : null
     const observationEpoch = this.observationEpoch
-    if (this.#matchesApproval(exec)) this.pendingApproval = null
-    const overlayRevision = this.pendingApproval || !this.#canControl(exec) ? null : ++this.overlayRevision
+    const approved = this.#matchesApproval(exec)
+    if (approved) this.pendingApproval = null
+    const overlayRevision = this.pendingApproval || !this.#canControl(exec) || (!writes && this.control?.active)
+      ? null : ++this.overlayRevision
     if (overlayRevision !== null) this.lastAgent = exec.agent ?? null
     const signal = AbortSignal.any([this.stopController.signal, control?.controller.signal, exec.signal].filter(Boolean))
     const assertActive = () => {
@@ -313,7 +327,8 @@ export class ComputerUseService {
     const request = async (method, params, timeoutMs) => {
       assertActive()
       try {
-        const result = await this.backend.request(method, params, timeoutMs, { signal, guardInput: INPUT_METHODS.has(method) })
+        const payload = method === 'input' ? { ...params, approved } : params
+        const result = await this.backend.request(method, payload, timeoutMs, { signal, guardInput: INPUT_METHODS.has(method) })
         assertActive()
         return result
       } catch (error) {
@@ -330,6 +345,7 @@ export class ComputerUseService {
       if (overlayRevision === this.overlayRevision) await this.overlay.after(action, args, state, result)
       return result
     } catch (error) {
+      if (signal.aborted) error = new ComputerError('ABORTED', ABORT_MESSAGE)
       if (observationEpoch === this.observationEpoch) {
         if (error.code === 'WINDOW_GONE') this.#forgetWindow(state, args.window ?? state.current?.window?.id ?? state.lastWindow)
         if (['ABORTED', 'POINTER_MOVED', 'BACKEND_TIMEOUT', 'INPUT_PARTIAL'].includes(error.code)) state.current = null
@@ -434,11 +450,12 @@ export class ComputerUseService {
     const result = await request('windows')
     const live = new Set((result.windows ?? []).map(item => item.id))
     state.blockedWindows = state.blockedWindows.filter(item => live.has(item.id))
-    const lines = [formatWindows(result)]
+    const windows = result.windows?.filter(window => isRelevantWindow(window)) ?? []
+    const lines = [formatWindows({ ...result, windows })]
     if (state.blockedWindows?.length) {
       lines.push(`pending_new_window: ${state.blockedWindows.map(item => `hwnd=${item.id} "${item.title}"`).join('; ')} — 需要先 observe`)
     }
-    return { ok: true, count: result.windows?.length ?? 0, text: lines.join('\n') }
+    return { ok: true, count: windows.length, text: lines.join('\n') }
   }
 
   /**
@@ -590,7 +607,8 @@ export class ComputerUseService {
       elementRole: check.node?.role,
       elementId: check.node?.elementId,
       windowPid: before.window.pid,
-      windowGeneration: before.windowGeneration,
+      windowGeneration: before.window.generation,
+      backendPid: before.window.backendPid,
       windowBounds: before.window.bounds,
       restoreForeground: this.restoreForeground,
       event,
@@ -601,8 +619,7 @@ export class ComputerUseService {
     }
 
     state.steps += 1
-    const beforeIds = new Set((before.windows ?? []).map(item => item.id))
-    state.blockedWindows = (response.after?.windows ?? response.windows ?? []).filter(item => !beforeIds.has(item.id))
+    state.blockedWindows = newWindowsSince(before, response.after?.windows ?? response.windows)
     if (!response.after) {
       this.#forgetWindow(state, before.window.id)
       const windows = response.windows ? `\n${formatWindows({ windows: response.windows, foreground: response.foreground })}` : ''
@@ -700,8 +717,7 @@ export class ComputerUseService {
     ]
     if (response.foregroundChanged) lines.push(`foreground_restored=${response.foregroundRestored === true}`)
     if (response.cursor) lines.push(`cursor=(${response.cursor.join(',')})`)
-    const beforeIds = new Set((before.windows ?? []).map(item => item.id))
-    const newWindows = (after.windows ?? []).filter(item => !beforeIds.has(item.id))
+    const newWindows = newWindowsSince(before, after.windows)
     if (newWindows.length > 0) {
       lines.push(`new_window: ${newWindows.map(item => `hwnd=${item.id} "${item.title}"`).join('; ')} — 继续操作前请先 observe 它`)
     }
