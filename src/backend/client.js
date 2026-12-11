@@ -78,9 +78,9 @@ export class BackendClient {
     return new Promise((resolve, reject) => {
       const abort = () => reject(signal.reason)
       signal.addEventListener('abort', abort, { once: true })
-      task.then(resolve, reject).then(
-        () => signal.removeEventListener('abort', abort),
-        () => signal.removeEventListener('abort', abort),
+      task.then(
+        (result) => { signal.removeEventListener('abort', abort); resolve(result) },
+        (error) => { signal.removeEventListener('abort', abort); reject(error) },
       )
     })
   }
@@ -243,7 +243,9 @@ export class BackendClient {
     signal?.addEventListener('abort', removeGuard, { once: true })
     try {
       signal?.throwIfAborted()
-      const result = await this.#exchange(child, method, inputGuard ? { ...params, inputGuard } : params, timeoutMs, signal)
+      // A cancelled caller leaves immediately. Keep the queue occupied until the
+      // backend acknowledges it, so a held mouse button or modifier can be released.
+      const result = await this.#exchange(child, method, inputGuard ? { ...params, inputGuard } : params, timeoutMs)
       signal?.throwIfAborted()
       return result
     } catch (error) {
@@ -258,28 +260,15 @@ export class BackendClient {
     }
   }
 
-  #exchange(child, method, params, timeoutMs, signal) {
+  #exchange(child, method, params, timeoutMs) {
     const id = ++this.nextId
     const promise = new Promise((resolve, reject) => {
-      const abort = () => {
-        const entry = this.pending.get(id)
-        if (!entry) return
-        this.pending.delete(id)
-        clearTimeout(entry.timer)
-        entry.abort?.()
-        if (typeof child.kill === 'function' && typeof child.once === 'function') {
-          void this.stop().catch(error => this.logger(`backend cancel: ${error.message}`))
-        }
-        reject(signal.reason)
-      }
       const timer = setTimeout(() => {
         this.pending.delete(id)
-        signal?.removeEventListener('abort', abort)
         reject(new BackendError('BACKEND_TIMEOUT', `后端请求 ${method} 超过 ${timeoutMs}ms。${this.stderrTail.trim()}`))
       }, timeoutMs)
       timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer, abort: () => signal?.removeEventListener('abort', abort) })
-      signal?.addEventListener('abort', abort, { once: true })
+      this.pending.set(id, { resolve, reject, timer })
     })
     const payload = `${JSON.stringify({ id, method, params })}\n`
     child.stdin.write(payload, 'utf8', (error) => {
@@ -288,7 +277,6 @@ export class BackendClient {
       if (!entry) return
       this.pending.delete(id)
       clearTimeout(entry.timer)
-      entry.abort?.()
       entry.reject(new BackendError('BACKEND_WRITE_FAILED', error.message))
     })
     return promise
