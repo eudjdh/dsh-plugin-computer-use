@@ -186,14 +186,16 @@ function Invoke-Overlay {
 function Get-WindowList {
     $fg = [long][DshCu.Native]::Foreground()
     $items = New-Object System.Collections.ArrayList
-    foreach ($record in [DshCu.Native]::TopLevelWindows($true)) {
+    foreach ($record in [DshCu.Native]::TopLevelWindows($false)) {
         if (-not $record.Visible) { continue }
+        if ($record.W -le 0 -or $record.H -le 0) { continue }
         if ($script:OverlayPid -ne 0 -and [int]$record.Pid -eq $script:OverlayPid) { continue }
-        if ([string]::IsNullOrWhiteSpace($record.Title)) { continue }
         [void]$items.Add([pscustomobject]@{
                 id          = [long]$record.Handle
                 title       = [string]$record.Title
                 pid         = [int]$record.Pid
+                ownerHwnd   = [long]$record.Owner
+                isDialog    = ([long]$record.Owner -ne 0 -or [string]$record.ClassName -eq '#32770')
                 className   = [string]$record.ClassName
                 bounds      = @([int]$record.X, [int]$record.Y, [int]$record.W, [int]$record.H)
                 minimized   = [bool]$record.Minimized
@@ -212,6 +214,8 @@ function Get-WindowInfo {
         id          = [long]$record.Handle
         title       = [string]$record.Title
         pid         = [int]$record.Pid
+        ownerHwnd   = [long]$record.Owner
+        isDialog    = ([long]$record.Owner -ne 0 -or [string]$record.ClassName -eq '#32770')
         className   = [string]$record.ClassName
         bounds      = @([int]$record.X, [int]$record.Y, [int]$record.W, [int]$record.H)
         minimized   = [bool]$record.Minimized
@@ -280,13 +284,14 @@ function Get-MsaaSnapshot {
     $watch = [Diagnostics.Stopwatch]::StartNew()
     $truncated = $false
     $stack = New-Object System.Collections.Stack
-    $stack.Push(@($acc, 0))
+        $stack.Push(@($acc, 0, '0'))
 
     while ($stack.Count -gt 0) {
         if ($nodes.Count -ge $MaxNodes -or $watch.ElapsedMilliseconds -gt 8000) { $truncated = $true; break }
         $item = $stack.Pop()
         $obj = $item[0]
         $depth = [int]$item[1]
+        $path = [string]$item[2]
         if ($null -eq $obj) { continue }
 
         $role = 0
@@ -314,6 +319,7 @@ function Get-MsaaSnapshot {
 
         $bbox = $null
         if ($w -gt 0 -and $h -gt 0) { $bbox = @([int]$x, [int]$y, [int]$w, [int]$h) }
+        $elementId = 'msaa:' + $path
         $index = $nodes.Count + 1
         [void]$nodes.Add([pscustomobject]@{
                 index        = [int]$index
@@ -329,6 +335,8 @@ function Get-MsaaSnapshot {
                 hwnd         = 0
                 actionable   = [bool](($actions.Count -gt 0) -or ($null -ne $bbox))
                 actions      = @($actions)
+                elementId    = $elementId
+                isPassword   = (($state -band 0x20000000) -ne 0)
             })
         [void]$elements.Add($obj)
 
@@ -346,7 +354,7 @@ function Get-MsaaSnapshot {
             for ($i = $count; $i -ge 1; $i--) {
                 try {
                     $child = $obj.accChild($i)
-                    if ($null -ne $child) { $stack.Push(@($child, $depth + 1)) }
+                    if ($null -ne $child) { $stack.Push(@($child, $depth + 1, ($path + '.' + $i))) }
                 } catch { }
             }
         }
@@ -355,7 +363,7 @@ function Get-MsaaSnapshot {
 
     $canonical = ($nodes | ForEach-Object {
             $hashName = ([string]$_.name) -replace '(?i)(内存用量|memory usage|memory|MB|GB|\d+(\.\d+)?\s*(ms|s|%|MB|GB|分钟|小时|秒|秒钟)|\d+(\.\d+)?\s*tok\s*/\s*(s|秒)|刚刚|\d{1,2}:\d{2}(:\d{2})?)', ''
-            [string]$_.role + '|' + $hashName + '|' + (($_.bbox | ForEach-Object { [string]$_ }) -join ',') + '|' + [string]$_.enabled + '|' + [string]$_.offscreen
+            [string]$_.role + '|' + $hashName + '|' + [string]$_.elementId + '|' + (($_.bbox | ForEach-Object { [string]$_ }) -join ',') + '|' + [string]$_.enabled + '|' + [string]$_.offscreen
         }) -join "`n"
     $sha = [Security.Cryptography.SHA256]::Create()
     try { $hash = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($canonical))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
@@ -452,6 +460,11 @@ function Get-Snapshot {
         try { $automationId = [string]$current.AutomationId } catch { }
         $framework = ''
         try { $framework = [string]$current.FrameworkId } catch { }
+        $isPassword = $false
+        try { $isPassword = [bool]$current.IsPassword } catch { }
+        $runtimeId = ''
+        try { $runtimeId = (($element.GetRuntimeId() | ForEach-Object { [string]$_ }) -join '.') } catch { }
+        $elementId = if ($runtimeId.Length -gt 0) { 'uia:' + $runtimeId } else { 'uia:' + $automationId + ':' + $className + ':' + $i }
         $enabled = $true
         try { $enabled = [bool]$current.IsEnabled } catch { }
         $bbox = $null
@@ -475,6 +488,8 @@ function Get-Snapshot {
                 hwnd         = [long]$hwnd
                 actionable   = [bool]$actionable
                 actions      = @($actions)
+                elementId    = $elementId
+                isPassword   = $isPassword
             })
         [void]$elements.Add($element)
 
@@ -493,7 +508,7 @@ function Get-Snapshot {
 
     $canonical = ($nodes | ForEach-Object {
             $hashName = ([string]$_.name) -replace '(?i)(内存用量|memory usage|memory|MB|GB|\d+(\.\d+)?\s*(ms|s|%|MB|GB|分钟|小时|秒|秒钟)|\d+(\.\d+)?\s*tok\s*/\s*(s|秒)|刚刚|\d{1,2}:\d{2}(:\d{2})?)', ''
-            [string]$_.role + '|' + $hashName + '|' + (($_.bbox | ForEach-Object { [string]$_ }) -join ',') + '|' + [string]$_.enabled + '|' + [string]$_.offscreen
+            [string]$_.role + '|' + $hashName + '|' + [string]$_.elementId + '|' + (($_.bbox | ForEach-Object { [string]$_ }) -join ',') + '|' + [string]$_.enabled + '|' + [string]$_.offscreen
         }) -join "`n"
     $sha = [Security.Cryptography.SHA256]::Create()
     try {
@@ -543,6 +558,16 @@ function Get-NodeCenter {
     param($Node)
     if ($null -eq $Node -or $null -eq $Node.bbox) { return $null }
     return @([int]($Node.bbox[0] + [Math]::Floor($Node.bbox[2] / 2)), [int]($Node.bbox[1] + [Math]::Floor($Node.bbox[3] / 2)))
+}
+
+function Get-PointerTarget {
+    param($Window, $Node, $X, $Y)
+    if ($null -ne $Node) {
+        if ($null -eq $Node.bbox) { Throw-Code 'NO_ACTION' '目标元素没有可用坐标。' }
+        return Get-NodeCenter $Node
+    }
+    if ($null -eq $X -or $null -eq $Y) { Throw-Code 'INVALID_ARGS' '需要 x 和 y。' }
+    return @([int]($Window.bounds[0] + $X), [int]($Window.bounds[1] + $Y))
 }
 
 function Get-ButtonNumber {
@@ -671,6 +696,7 @@ function Invoke-ElementAction {
         try {
             $msaaAction = [string]$Element.accDefaultAction(0)
             if ($msaaAction.Length -gt 0) {
+                Assert-InputAllowed
                 $Element.accDoDefaultAction(0)
                 return 'msaa'
             }
@@ -828,6 +854,39 @@ function Invoke-ScrollAction {
     return 'pointer'
 }
 
+function Invoke-DragAction {
+    param($Window, $Node, $X, $Y, [int]$ToX, [int]$ToY, [string]$Button = 'left')
+    $sx, $sy = Get-PointerTarget $Window $Node $X $Y
+    $ex = [int]($Window.bounds[0] + $ToX)
+    $ey = [int]($Window.bounds[1] + $ToY)
+    if (-not [DshCu.Native]::WindowOwnsPoint($Window.id, $sx, $sy) -or -not [DshCu.Native]::WindowOwnsPoint($Window.id, $ex, $ey)) {
+        Throw-Code 'OCCLUDED' '拖拽起点或终点不属于目标窗口。'
+    }
+    Assert-InputAllowed
+    if (-not [DshCu.Native]::MoveTo($sx, $sy)) { Throw-Code 'INPUT_FAILED' '无法移动到拖拽起点。' }
+    Start-Sleep -Milliseconds 30
+    Assert-PointerTarget $Window $sx $sy
+    $buttonNumber = Get-ButtonNumber $Button
+    $err = [DshCu.Native]::Button($buttonNumber, $true)
+    if ($err -ne 0) { Throw-Code 'INPUT_FAILED' "SendInput drag-down failed win32=$err" }
+    try {
+        $px = $sx
+        $py = $sy
+        for ($step = 1; $step -le 8; $step++) {
+            Assert-PointerTarget $Window $px $py
+            $px = $sx + [int](($ex - $sx) * $step / 8)
+            $py = $sy + [int](($ey - $sy) * $step / 8)
+            if (-not [DshCu.Native]::MoveTo($px, $py)) { Throw-Code 'INPUT_FAILED' '拖拽移动失败。' }
+            Start-Sleep -Milliseconds 20
+        }
+    } finally {
+        $releaseError = [DshCu.Native]::Button($buttonNumber, $false)
+    }
+    if ($releaseError -ne 0) { Throw-Code 'INPUT_PARTIAL' "SendInput drag-up failed win32=$releaseError" }
+    Start-Sleep -Milliseconds 150
+    return 'pointer_drag'
+}
+
 function Invoke-Input {
     param($Params)
 
@@ -838,15 +897,9 @@ function Invoke-Input {
     $window = Get-WindowInfo $windowId
     if ($window.minimized) { Throw-Code 'WINDOW_MINIMIZED' '窗口已最小化；先 activate，再 observe。' }
 
-    if ($type -eq 'move') {
-        $x = [int]$event.x
-        $y = [int]$event.y
-        Assert-InputAllowed
-        if (-not [DshCu.Native]::MoveTo([int]($window.bounds[0] + $x), [int]($window.bounds[1] + $y))) {
-            Throw-Code 'INPUT_FAILED' '无法移动光标。'
-        }
-        Start-Sleep -Milliseconds 40
-        return [pscustomobject]@{ ok = $true; via = 'pointer'; dispatched = $true; cursor = @([DshCu.Native]::CursorPos()) }
+    if (($Params.windowPid -and [int]$Params.windowPid -ne $window.pid) -or
+        ($Params.windowBounds -and (($Params.windowBounds -join ',') -ne ($window.bounds -join ',')))) {
+        return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '窗口身份或范围已变化。请重新 observe。' }
     }
 
     $known = @($Params.knownWindowIds | ForEach-Object { [long]$_ })
@@ -879,11 +932,16 @@ function Invoke-Input {
         if ($Params.elementRole -and $node.role -ne [string]$Params.elementRole) {
         return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '界面在观察之后已经变化；动作未注入任何输入。请使用返回的最新树重新决策。'; latest = (Get-AxResult $fresh) }
         }
+        if ($Params.elementId -and $node.elementId -cne [string]$Params.elementId) {
+            return [pscustomobject]@{ ok = $false; code = 'STALE_STATE'; message = '元素身份已变化；未发送输入。'; latest = (Get-AxResult $fresh) }
+        }
         $element = $fresh.elements[$index - 1]
     }
 
     $via = ''
     $foregroundChanged = $false
+    $foregroundRestored = $false
+    $foregroundBefore = [long][DshCu.Native]::Foreground()
     try {
         Assert-InputAllowed
         switch ($type) {
@@ -916,6 +974,16 @@ function Invoke-Input {
             'scroll' {
                 $via = Invoke-ScrollAction -Window $window -Node $node -X $event.x -Y $event.y -Direction ([string]$event.direction) -Amount ([int]$event.amount)
             }
+            'move' {
+                $x, $y = Get-PointerTarget $window $node $event.x $event.y
+                if (-not [DshCu.Native]::WindowOwnsPoint($windowId, $x, $y)) { Throw-Code 'OCCLUDED' '目标点不属于目标窗口。' }
+                Assert-InputAllowed
+                if (-not [DshCu.Native]::MoveTo($x, $y)) { Throw-Code 'INPUT_FAILED' '无法移动光标。' }
+                $via = 'pointer'
+            }
+            'drag' {
+                $via = Invoke-DragAction -Window $window -Node $node -X $event.x -Y $event.y -ToX $event.toX -ToY $event.toY -Button ([string]$event.button)
+            }
             default { Throw-Code 'UNKNOWN_ACTION' "未知 event.type=$type" }
         }
     } catch {
@@ -931,21 +999,32 @@ function Invoke-Input {
     Start-Sleep -Milliseconds 180
     $after = $null
     $observationError = $null
+    $observationCode = $null
     $windowsAfter = $null
     try {
         $after = Get-AxResult (Get-Snapshot -WindowId $windowId -MaxNodes $maxNodes -MaxDepth $maxDepth -IncludeOffscreen $includeOffscreen)
     } catch {
         $observationError = $_.Exception.Message
+        if ($observationError -match '^([A-Z0-9_]+)\|') { $observationCode = $Matches[1] }
         try { $windowsAfter = Get-WindowList } catch { }
+    }
+    if ($Params.restoreForeground -and $type -in @('type', 'key') -and $foregroundBefore -gt 0 -and
+        $foregroundBefore -ne $windowId -and [DshCu.Native]::IsWindowAlive($foregroundBefore) -and
+        [DshCu.Native]::Foreground() -eq $windowId -and -not [DshCu.OverlaySignal]::IsStopped() -and
+        (-not $script:InputGuard -or [IO.Directory]::Exists($script:InputGuard))) {
+        $foregroundRestored = [DshCu.Native]::Activate($foregroundBefore) -eq $foregroundBefore
+        if (-not $foregroundRestored) { Write-Log "foreground restore failed hwnd=$foregroundBefore" }
     }
     return [pscustomobject]@{
         ok                = $true
         via               = $via
         dispatched        = $true
         foregroundChanged = [bool]$foregroundChanged
+        foregroundRestored = $foregroundRestored
         cursor            = @([DshCu.Native]::CursorPos())
         after             = $after
         observationError  = $observationError
+        observationCode   = $observationCode
         windows           = $windowsAfter
         foreground        = [long][DshCu.Native]::Foreground()
     }

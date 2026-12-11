@@ -5,8 +5,10 @@
 ## 1. 一次一步
 
 - 先 `observe`（可带 `window`），拿到树和 `state_id`。
-- 只做一个会改变界面的动作（`click` / `type` / `key` / `set_value` / `scroll`），并传上这个 `state_id`。
+- 只做一个会改变界面的动作（`click` / `type` / `key` / `set_value` / `scroll` / `move` / `drag`），并传上这个 `state_id`。
 - 读返回的新树和 `diff`，再决定下一步。**不要把多个动作写进循环一次跑完。**
+
+写操作的 `state_id` 是必填参数。使用 `activate` 或 `launch` 后也要重新 `observe`。
 
 ## 2. 只认当前 state_id
 
@@ -38,8 +40,10 @@
 ## 6. 输入文字
 
 - 中文、emoji 用 `type`，不要逐键敲。
-- `type` 会把目标窗口切到前台再发 `SendInput`（`foregroundChanged=true` 时已明确告知）。
+- `type` 会把目标窗口切到前台再发 `SendInput`（`foregroundChanged=true` 时已明确告知，默认会尝试恢复原前台窗口）。
 - 多行文本里的换行会作为 LF 字符发送；要提交请显式用 `key ["enter"]`，并先确认这一步会提交什么。
+
+`launch` 默认需要用户确认，密码字段、坐标兜底和提交型快捷键也需要用户确认。
 
 ## 7. 窗口选择
 

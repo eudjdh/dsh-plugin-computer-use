@@ -45,7 +45,8 @@ export class BackendClient {
     /** @type {import('node:child_process').ChildProcess | null} */
     this.child = null
     this.childExited = false
-    this.stopping = false
+    this.disposed = false
+    this.childStop = null
     this.scriptMtime = 0
     this.readyInfo = null
     this.nextId = 0
@@ -72,13 +73,24 @@ export class BackendClient {
     const run = () => this.#requestNow(method, params, timeoutMs, signal, guardInput)
     const task = this.queue.then(run, run)
     this.queue = task.then(() => undefined, () => undefined)
-    return task
+    if (!signal) return task
+    if (signal.aborted) return Promise.reject(signal.reason)
+    return new Promise((resolve, reject) => {
+      const abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+      task.then(resolve, reject).then(
+        () => signal.removeEventListener('abort', abort),
+        () => signal.removeEventListener('abort', abort),
+      )
+    })
   }
 
   /** Start the process and wait for its ready line. */
   async start() {
+    if (this.disposed) throw new BackendError('BACKEND_STOPPED', '后端已关闭。')
+    await this.childStop
+    if (this.disposed) throw new BackendError('BACKEND_STOPPED', '后端已关闭。')
     if (this.child && !this.childExited) return
-    this.stopping = false
     this.childExited = false
     this.stderr = ''
     this.scriptMtime = statSync(this.scriptPath).mtimeMs
@@ -96,18 +108,24 @@ export class BackendClient {
     child.stderr?.on('data', (chunk) => {
       this.stderr = (this.stderr + String(chunk)).slice(-32_768)
     })
-    child.on('error', (error) => this.#failAll(new BackendError('BACKEND_SPAWN_FAILED', error.message)))
-    child.on('exit', (code, signal) => {
+    const onExit = (error) => {
+      if (this.child !== child) return
       this.childExited = true
       this.child = null
       this.readyInfo = null
+      this.readyDeferred?.reject(error)
+      this.readyDeferred = null
+      this.#failAll(error)
+    }
+    child.on('error', (error) => onExit(new BackendError('BACKEND_SPAWN_FAILED', error.message)))
+    child.on('exit', (code, signal) => {
       const suffix = this.stderrTail ? `\n${this.stderrTail.trim()}` : ''
-      this.#failAll(new BackendError('BACKEND_EXITED', `PowerShell 后端已退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})。${suffix}`))
+      onExit(new BackendError('BACKEND_EXITED', `PowerShell 后端已退出 (code=${code ?? 'null'}, signal=${signal ?? 'null'})。${suffix}`))
     })
     if (child.stdin) child.stdin.on('error', () => {})
     if (child.stdout) {
       const lines = createInterface({ input: child.stdout, crlfDelay: Infinity })
-      lines.on('line', (line) => this.#onLine(line))
+      lines.on('line', (line) => { if (this.child === child) this.#onLine(line) })
     }
 
     const ready = new Promise((resolve, reject) => {
@@ -116,7 +134,7 @@ export class BackendClient {
     const timer = setTimeout(() => {
       this.readyDeferred?.reject(new BackendError('BACKEND_START_TIMEOUT', `后端在 ${this.startTimeoutMs}ms 内没有就绪。${this.stderrTail.trim()}`))
       this.readyDeferred = null
-      this.stop()
+      void this.stop().catch(error => this.logger(error.message))
     }, this.startTimeoutMs)
     timer.unref?.()
     try {
@@ -128,31 +146,31 @@ export class BackendClient {
 
   /** Stop the process and reject pending requests. */
   async stop() {
-    this.stopping = true
-    this.#failAll(new BackendError('BACKEND_STOPPED', '后端已停止。'))
+    if (this.childStop) return this.childStop
+    const error = new BackendError('BACKEND_STOPPED', '后端已停止。')
+    this.#failAll(error)
     const child = this.child
     this.child = null
+    this.readyDeferred?.reject(error)
     this.readyDeferred = null
     this.readyInfo = null
     if (!child) return
-    try {
-      child.kill()
-    } catch {
-      // Ignore a process that already exited.
-    }
-    await new Promise((resolve) => {
-      const timer = setTimeout(resolve, 1_000)
-      timer.unref?.()
+    if (child.exitCode !== null || child.signalCode !== null) return
+    this.childStop = new Promise((resolve, reject) => {
+      const timer = setTimeout(() => reject(new BackendError('BACKEND_STOP_FAILED', '旧后端尚未退出，已禁止启动第二个后端。')), 5_000)
       child.once('exit', () => {
         clearTimeout(timer)
+        this.childStop = null
         resolve()
       })
+      try { child.kill() } catch (error) { this.logger(`backend stop: ${error.message}`) }
     })
+    return this.childStop
   }
 
   /** Permanently dispose this client. */
   async dispose() {
-    this.stopping = true
+    this.disposed = true
     await this.stop()
   }
 
@@ -188,6 +206,7 @@ export class BackendClient {
     if (!entry) return
     this.pending.delete(message.id)
     clearTimeout(entry.timer)
+    entry.abort?.()
     if (message.ok) {
       entry.resolve(message.result)
     } else {
@@ -202,6 +221,7 @@ export class BackendClient {
    * @param {number} timeoutMs
    */
   async #requestNow(method, params, timeoutMs, signal, guardInput) {
+    if (this.disposed) throw new BackendError('BACKEND_STOPPED', '后端已关闭。')
     signal?.throwIfAborted()
     await this.#ensureStarted()
     signal?.throwIfAborted()
@@ -223,24 +243,43 @@ export class BackendClient {
     signal?.addEventListener('abort', removeGuard, { once: true })
     try {
       signal?.throwIfAborted()
-      const result = await this.#exchange(child, method, inputGuard ? { ...params, inputGuard } : params, timeoutMs)
+      const result = await this.#exchange(child, method, inputGuard ? { ...params, inputGuard } : params, timeoutMs, signal)
       signal?.throwIfAborted()
       return result
+    } catch (error) {
+      if (error.code === 'BACKEND_TIMEOUT') {
+        removeGuard()
+        await this.stop().catch(stopError => this.logger(stopError.message))
+      }
+      throw error
     } finally {
       signal?.removeEventListener('abort', removeGuard)
       removeGuard()
     }
   }
 
-  #exchange(child, method, params, timeoutMs) {
+  #exchange(child, method, params, timeoutMs, signal) {
     const id = ++this.nextId
     const promise = new Promise((resolve, reject) => {
+      const abort = () => {
+        const entry = this.pending.get(id)
+        if (!entry) return
+        this.pending.delete(id)
+        clearTimeout(entry.timer)
+        entry.abort?.()
+        if (typeof child.kill === 'function' && typeof child.once === 'function') {
+          void this.stop().catch(error => this.logger(`backend cancel: ${error.message}`))
+        }
+        reject(signal.reason)
+      }
       const timer = setTimeout(() => {
         this.pending.delete(id)
+        signal?.removeEventListener('abort', abort)
         reject(new BackendError('BACKEND_TIMEOUT', `后端请求 ${method} 超过 ${timeoutMs}ms。${this.stderrTail.trim()}`))
       }, timeoutMs)
       timer.unref?.()
-      this.pending.set(id, { resolve, reject, timer })
+      this.pending.set(id, { resolve, reject, timer, abort: () => signal?.removeEventListener('abort', abort) })
+      signal?.addEventListener('abort', abort, { once: true })
     })
     const payload = `${JSON.stringify({ id, method, params })}\n`
     child.stdin.write(payload, 'utf8', (error) => {
@@ -249,6 +288,7 @@ export class BackendClient {
       if (!entry) return
       this.pending.delete(id)
       clearTimeout(entry.timer)
+      entry.abort?.()
       entry.reject(new BackendError('BACKEND_WRITE_FAILED', error.message))
     })
     return promise
@@ -273,6 +313,7 @@ export class BackendClient {
   #failAll(error) {
     for (const entry of this.pending.values()) {
       clearTimeout(entry.timer)
+      entry.abort?.()
       entry.reject(error)
     }
     this.pending.clear()

@@ -16,6 +16,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Approval receipts close on approval, denial, or turn end. Closing a target
   window reports the action separately from the follow-up observation, and
   activation verifies the actual foreground window.
+- Writes require a current state_id. Drag, wait, and zoom have explicit contracts.
+  Window discovery includes untitled dialogs, element identities are checked
+  during injection, and screenshots are retained per session with cleanup.
 
 ## [0.1.0] — 2026-12-03
 

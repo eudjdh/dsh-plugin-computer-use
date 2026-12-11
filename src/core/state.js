@@ -42,7 +42,7 @@ export function acceptObservation(state, observation) {
  * carries a code the service turns into a model-facing result.
  *
  * @param {ReturnType<typeof createAgentState>} state
- * @param {{stateId?:number, element?:number, role?:string, windowsNow?:any[]}} request
+ * @param {{stateId?:number, element?:number, role?:string, elementId?:string, windowsNow?:any[]}} request
  */
 export function checkAction(state, request) {
   const current = state.current
@@ -71,6 +71,13 @@ export function checkAction(state, request) {
         ok: false,
         code: 'STALE_STATE',
         message: `元素 ${request.element} 的角色已从 ${request.role} 变成 ${node.role}；本次未注入任何输入。`,
+      }
+    }
+    if (request.elementId !== undefined && node.elementId !== request.elementId) {
+      return {
+        ok: false,
+        code: 'STALE_STATE',
+        message: `元素 ${request.element} 的身份已变化；本次未注入任何输入。`,
       }
     }
   }

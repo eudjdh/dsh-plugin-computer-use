@@ -6,17 +6,25 @@ export const TOOL_NAME = 'computer'
 /** All accepted actions. */
 export const ACTIONS = [
   'observe', 'windows', 'activate', 'click', 'double_click', 'right_click',
-  'type', 'key', 'set_value', 'scroll', 'move', 'screenshot', 'diagnose', 'launch', 'perform_action',
+  'type', 'key', 'set_value', 'scroll', 'move', 'drag', 'wait', 'screenshot', 'zoom', 'diagnose', 'launch', 'perform_action',
 ]
+export const WRITE_ACTIONS = new Set([
+  'activate', 'click', 'double_click', 'right_click', 'type', 'key', 'set_value',
+  'scroll', 'move', 'drag', 'launch', 'perform_action',
+])
+export const STATEFUL_ACTIONS = new Set([
+  'click', 'double_click', 'right_click', 'type', 'key', 'set_value',
+  'scroll', 'move', 'drag', 'perform_action',
+])
 
 /** Tool description: the critical discipline appears before the action list. */
 export const TOOL_DESCRIPTION = [
   'Operate the Windows desktop through the foreground UI.',
   'Call observe first: it returns a numbered accessibility tree and a state_id.',
-  'Then pass that state_id with click/type/key/set_value/scroll. Every action re-validates the tree and the window set; if the UI changed, the action is NOT injected and the result returns STALE_STATE or NEW_WINDOW with a fresh tree.',
+  'Then pass that state_id with click/type/key/set_value/scroll/move/drag/perform_action. Every action re-validates the tree and the window set; if the UI changed, the action is NOT injected and the result returns STALE_STATE or NEW_WINDOW with a fresh tree.',
   'Prefer element (the number in brackets) over x/y. Never pass both. Do one state-changing action at a time, read the returned tree, then decide the next step.',
   'Element clicks use UIA/MSAA default actions when available (no pointer movement); otherwise they fall back to a real pointer click and say so in via.',
-  'Use launch with app (and optional args) to start an application, document, or URI, then observe the window it opens.',
+  'Use launch with app (and optional args) to start an application, document, or URI after user approval, then observe the window it opens.',
   'Use perform_action with element and pattern (invoke|toggle|select|expand|collapse|value|scroll) when a specific UIA pattern is needed; value also needs text, scroll needs direction.',
   'Clicking Submit/Delete/Pay/Login/Install/Upload, entering credentials, and CAPTCHA require the user to decide; stop and ask instead of attempting them.',
 ].join(' ')
@@ -30,17 +38,20 @@ export const PARAMETERS_SCHEMA = {
     action: {
       type: 'string',
       enum: ACTIONS,
-      description: 'observe | windows | activate | click | double_click | right_click | type | key | set_value | scroll | move | screenshot | diagnose | launch | perform_action',
+      description: ACTIONS.join(' | '),
     },
     window: { type: 'integer', description: 'Window hwnd from windows/observe. Omit to use the last observed window, else the foreground window.' },
-    state_id: { type: 'integer', description: 'The state_id of the observation this decision is based on. Omit only when the latest observation is intended.' },
+    state_id: { type: 'integer', description: 'Required for click, double_click, right_click, type, key, set_value, scroll, move, drag, and perform_action.' },
     element: { type: 'integer', description: 'Element number from the latest observation (1-based). Mutually exclusive with x/y.' },
+    element_id: { type: 'string', description: 'Optional stable element identity returned by observe. The backend verifies it when present.' },
     x: { type: 'number', description: 'Window-relative X in physical pixels. Mutually exclusive with element.' },
     y: { type: 'number', description: 'Window-relative Y in physical pixels. Mutually exclusive with element.' },
     text: { type: 'string', description: 'Literal text for type/set_value. Newlines are sent as LF Unicode characters; use key ["enter"] to submit. Chinese and emoji are supported.' },
     keys: { type: 'array', items: { type: 'string' }, description: 'Key chord for key, e.g. ["ctrl","shift","t"] or ["enter"].' },
     button: { type: 'string', enum: ['left', 'right', 'middle'], description: 'Mouse button for double_click/right_click: left (default), right, middle.' },
     count: { type: 'integer', description: 'Click count for double_click (default 2).' },
+    to_x: { type: 'number', description: 'drag: window-relative destination X in physical pixels.' },
+    to_y: { type: 'number', description: 'drag: window-relative destination Y in physical pixels.' },
     direction: { type: 'string', enum: ['up', 'down', 'left', 'right'], description: 'Scroll direction.' },
     amount: { type: 'integer', description: 'Scroll amount in wheel lines (default 3).' },
     expect: { type: 'string', enum: ['no_change', 'any'], description: 'Optional expectation: no_change fails if the tree changed; any accepts any result.' },
@@ -54,6 +65,7 @@ export const PARAMETERS_SCHEMA = {
     grid_size: { type: 'integer', description: 'screenshot: grid spacing in physical pixels (default 200, minimum 40).' },
     region: { type: 'array', items: { type: 'number' }, description: 'screenshot: crop [x, y, width, height] in window-relative physical pixels before scaling (zoom).' },
     scale: { type: 'number', description: 'screenshot: scale factor 0.1-4 (default 1; >1 zooms in). Grid labels remain window coordinates.' },
+    duration_ms: { type: 'integer', description: 'wait: delay in milliseconds, maximum 30000.' },
   },
 }
 
@@ -69,15 +81,32 @@ export const OUTPUT_SCHEMA = {
     window: { type: 'integer' },
     changed: { type: 'boolean' },
     dispatched: { type: 'boolean' },
+    verified: { type: 'boolean' },
+    verification: { type: 'string' },
+    image_path: { type: 'string' },
+    image: {
+      type: 'object',
+      additionalProperties: false,
+      properties: {
+        attachmentId: { type: 'string' },
+        mediaType: { type: 'string' },
+        bytes: { type: 'integer' },
+        width: { type: 'integer' },
+        height: { type: 'integer' },
+      },
+      required: ['attachmentId', 'mediaType', 'bytes', 'width', 'height'],
+    },
     via: { type: 'string' },
     count: { type: 'integer' },
   },
   required: ['ok', 'text'],
 }
 
-/** Render the canonical value once; the model only sees `text`. */
+/** Render the screenshot through DSH's attachment store if available. */
 export function renderResult(_args, value) {
-  return [{ type: 'text', text: String(value?.text ?? '') }]
+  const blocks = [{ type: 'text', text: String(value?.text ?? '') }]
+  if (value?.image) blocks.push({ type: 'image', attachment: value.image })
+  return blocks
 }
 
 /**
@@ -93,9 +122,9 @@ export const TOOL_DEFINITION = {
   timeoutMs: 120_000,
 }
 
-const INT_KEYS = ['window', 'state_id', 'element', 'count', 'amount', 'max_nodes', 'max_depth', 'grid_size']
-const NUMBER_KEYS = ['x', 'y', 'scale']
-const STRING_KEYS = ['text', 'app']
+const INT_KEYS = ['window', 'state_id', 'element', 'count', 'amount', 'max_nodes', 'max_depth', 'grid_size', 'duration_ms']
+const NUMBER_KEYS = ['x', 'y', 'to_x', 'to_y', 'scale']
+const STRING_KEYS = ['text', 'app', 'element_id']
 const BOOLEAN_KEYS = ['include_offscreen', 'grid']
 const ENUM_KEYS = {
   button: ['left', 'right', 'middle'],
@@ -157,5 +186,9 @@ export function validateArgs(args) {
   if (value.action === 'type' && (typeof value.text !== 'string' || value.text.length === 0)) return 'type 需要非空 text。'
   if (value.action === 'key' && value.keys === undefined) return 'key 需要 keys。'
   if (value.action === 'set_value' && (value.element === undefined || typeof value.text !== 'string')) return 'set_value 需要 element 和 text。'
+  if (value.action === 'wait' && (!Number.isInteger(value.duration_ms) || value.duration_ms < 0 || value.duration_ms > 30000)) return 'wait 需要 duration_ms，范围是 0 到 30000。'
+  if (value.action === 'drag' && (!Number.isFinite(value.to_x) || !Number.isFinite(value.to_y))) return 'drag 需要 to_x 和 to_y。'
+  if (value.action === 'zoom' && value.region === undefined) return 'zoom 需要 region。'
+  if (STATEFUL_ACTIONS.has(value.action) && (!Number.isSafeInteger(value.state_id) || value.state_id < 1)) return `${value.action} 需要正整数 state_id。`
   return ''
 }

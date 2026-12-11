@@ -80,10 +80,6 @@ test('the client skips cancelled queued writes and revokes an in-flight input gu
   queued.abort()
   inFlight.abort()
   assert.equal(existsSync(guard), false)
-  const pending = backend.pending.get(id)
-  clearTimeout(pending.timer)
-  backend.pending.delete(id)
-  pending.resolve({ ok: true })
   await assert.rejects(first, { name: 'AbortError' })
   await assert.rejects(second, { name: 'AbortError' })
   assert.equal(writes, 1)
@@ -158,4 +154,11 @@ test('a closed target rejected before dispatch clears the window and failed acti
   assert.equal((await service.execute({ action: 'observe' }, exec)).window, otherWindow.id)
   assert.equal((await service.execute({ action: 'activate', window: target.id }, exec)).code, 'FOCUS_FAILED')
   assert.equal(service.stateFor(exec.agent).current, null)
+})
+
+test('write actions require an observation state and launch requires approval', async () => {
+  const { service } = createService(async () => ({ windows: [target], foreground: target.id }))
+  const exec = makeExec()
+  assert.equal((await service.execute({ action: 'click', x: 1, y: 1 }, exec)).code, 'INVALID_ARGS')
+  assert.equal(service.assessApproval({ action: 'launch', app: 'notepad.exe' }, exec.agent).code, 'launch')
 })

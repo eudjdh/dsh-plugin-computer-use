@@ -81,8 +81,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\diagnose.ps1
 ```
 windows                           # 列出窗口，选一个
 observe({ window: 123 })          # 拿 state_id 与 [N] 编号树
-click({ element: 12, state_id })  # 按编号点击
-type({ text: "中文 ✓", state_id })
+click({ element: 12, state_id: 1 })  # 按编号点击
+type({ text: "中文 ✓", state_id: 2 })
 ```
 
 动作后返回新的树与差分。旧 `state_id` 会触发 `STALE_STATE`，出现新窗口会触发
@@ -91,9 +91,8 @@ type({ text: "中文 ✓", state_id })
 执行或分析时可以移动鼠标旁观。按下鼠标按钮、滚动滚轮、按下键盘或点浮层「停止」会暂停电脑操作。
 在当前会话发送新消息可以恢复，继续操作前需要重新 `observe`。
 
-> v0.1 **没有审批 UI**。危险动作（提交/删除/支付/登录/安装/上传）与人机验证
-> 依赖工具描述、技能纪律和 DSH 自身的审批管线——重要操作请人工确认。
-> 实时面板与审批是后续里程碑。
+危险动作通过 DSH approval 管线请求用户确认。实时画面面板仍未实现，截图可以按路径或可选
+的内联图片结果查看。
 
 ## 实测环境
 
@@ -104,6 +103,9 @@ UAC 关闭 · 进程 High 完整性 · 未安装 pwsh 7
 Linux（调研阶段）
 Ubuntu 22.04.5 · GNOME 42.9 · Wayland · Virtual-1 1276x796 @ scale 1.0
 ```
+
+点击、输入、滚动、移动、拖拽和模式动作需要携带当前 `state_id`。`drag` 使用起点 `element` 或 `x/y`，终点使用 `to_x/to_y`。
+`wait` 和 `zoom` 已纳入工具契约，`zoom` 基于截图区域和缩放参数。
 
 ## 开发
 

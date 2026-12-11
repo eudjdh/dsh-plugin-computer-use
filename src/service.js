@@ -1,22 +1,27 @@
 /** Computer-use orchestration: state epoch, window guards, backend transport. */
 
-import { mkdirSync } from 'node:fs'
+import { readFileSync, mkdirSync, readdirSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { randomUUID } from 'node:crypto'
 import { BackendClient } from './backend/client.js'
 import { BackendError, ComputerError, errorText } from './core/errors.js'
 import { createAgentState, acceptObservation, checkAction } from './core/state.js'
 import { diffNodes, formatDiff, formatObservation, formatWindows } from './core/tree.js'
-import { validateArgs } from './definition.js'
+import { validateArgs, WRITE_ACTIONS } from './definition.js'
 import { OverlayStatus } from './overlay.js'
 
 const INPUT_METHODS = new Set(['input', 'activate', 'launch'])
 const ABORT_MESSAGE = '调用已取消。已送达的输入可能已改变界面，请重新 observe。'
-/** Actions accepted by the tool. */
-const ACTIONS = new Set([
-  'observe', 'windows', 'activate', 'click', 'double_click', 'right_click',
-  'type', 'key', 'set_value', 'scroll', 'move', 'screenshot', 'diagnose', 'launch', 'perform_action',
-])
+const SHOTS_ROOT = join(tmpdir(), 'dsh-computer-use', 'shots')
+const SHOT_TTL_MS = 24 * 60 * 60 * 1000
+
+function approval(code, zh, en, target) {
+  const suffix = target ? ` (${String(target).slice(0, 160)})` : ''
+  const reason = `需要你的确认：${zh}${suffix}`
+  return { code, reason, displayReason: { en: `Approval required: ${en}${suffix}`, zh: reason } }
+}
 /** Operations that require a one-shot approval before injection (D10/D18). */
 const APPROVAL_PATTERNS = [
   { code: 'captcha', re: /(captcha|recaptcha|hcaptcha|人机验证|验证码|安全验证)/i, label: '人机验证', en: 'CAPTCHA' },
@@ -108,6 +113,10 @@ export class ComputerUseService {
     this.observationEpoch = 0
     this.overlayRevision = 0
     this.pendingApproval = null
+    this.control = null
+    this.restoreForeground = options.restoreForeground === true
+    this.attachScreenshot = options.attachScreenshot
+    this.shots = join(SHOTS_ROOT, randomUUID())
     /** @type {WeakMap<object, ReturnType<typeof createAgentState>>} */
     this.states = new WeakMap()
     this.anonymous = createAgentState()
@@ -138,10 +147,15 @@ export class ComputerUseService {
   /** Stop the backend. */
   async dispose() {
     await this.backend.dispose()
+    rmSync(this.shots, { recursive: true, force: true })
   }
 
   /** The host's turn ended: leave a persistent completion receipt on the desktop. */
   async turnEnded(sessionId, cancelled = false) {
+    if (this.control && sessionId === this.control.sessionId) {
+      this.control.controller.abort(new ComputerError('ABORTED', ABORT_MESSAGE))
+      this.control = null
+    }
     if (this.stopped) return
     const active = this.lastAgent?.session?.id
     if (sessionId && active && sessionId !== active) return
@@ -169,49 +183,36 @@ export class ComputerUseService {
    */
   assessApproval(args, agent) {
     const action = args?.action
-    if (action === 'launch') {
-      const haystack = [String(args?.app ?? ''), ...(Array.isArray(args?.args) ? args.args.map(String) : [])].join(' ')
-      const install = APPROVAL_PATTERNS.find(item => item.code === 'install' && item.re.test(haystack))
-      if (!install) return null
-      return {
-        code: install.code,
-        reason: `需要用户确认：启动${install.label} (${haystack})`,
-        displayReason: {
-          en: `Approval required: launch ${install.en} (${haystack})`,
-          zh: `需要你的确认：启动${install.label} (${haystack})`,
-        },
-      }
-    }
-    if (!['click', 'double_click', 'right_click', 'type', 'set_value', 'key', 'perform_action'].includes(action)) return null
+    if (validateArgs(args)) return null
+    if (action === 'launch') return approval('launch', '启动程序或打开资源', 'launch', args.app)
+    if (!['click', 'double_click', 'right_click', 'drag', 'type', 'set_value', 'key', 'perform_action'].includes(action)) return null
     const state = this.stateFor(agent)
-    const node = Number.isInteger(args.element) ? state.current?.nodes?.[args.element - 1] : null
-    const windowTitle = state.current?.window?.title ?? ''
-    const typed = action === 'type' || action === 'set_value' ? String(args.text ?? '') : ''
-    const keys = Array.isArray(args.keys) ? args.keys.join(' ') : ''
-    // Screen-coordinate clicks have no node and must not inherit the page title:
-    // a title that mentions "安装" would otherwise turn every x/y click into an
-    // install approval. The coordinate itself is the target.
-    const hasCoordinates = !Number.isInteger(args.element) && (typeof args.x === 'number' || typeof args.y === 'number')
-    const coordinateTarget = hasCoordinates ? `screen ${args.x ?? '?'},${args.y ?? '?'}` : ''
-    const target = [node?.name, node?.role, typed, keys, coordinateTarget].filter(Boolean).join('\n')
-    const useWindow = !hasCoordinates && !node && !typed && !keys && windowTitle.length > 0
-    const haystack = [useWindow ? windowTitle : '', target].filter(Boolean).join('\n')
-    const hit = APPROVAL_PATTERNS.find(item => item.re.test(haystack))
-    if (!hit) return null
-    const displayTarget = node?.name ? `「${node.name}」` : hasCoordinates ? `坐标 (${args.x ?? '?'}, ${args.y ?? '?'})` : windowTitle ? `窗口「${windowTitle}」` : ''
-    return {
-      code: hit.code,
-      reason: `需要用户确认：${hit.label}${displayTarget ? ` (${displayTarget})` : ''}`,
-      displayReason: {
-        en: `Approval required: ${hit.en}${displayTarget ? ` (${displayTarget})` : ''}`,
-        zh: `需要你的确认：${hit.label}${displayTarget ? ` (${displayTarget})` : ''}`,
-      },
+    const snapshot = state.current
+    if (snapshot?.stateId !== args.state_id) return null
+    const node = args.element === undefined
+      ? snapshot.nodes?.find(item => item.focused)
+      : snapshot.nodes?.[args.element - 1]
+    const windowTitle = snapshot.window?.title ?? ''
+    if (node?.isPassword && ['type', 'set_value', 'key', 'perform_action'].includes(action)) {
+      return approval('password', '操作密码字段', 'access password field', windowTitle)
     }
+    if (['click', 'double_click', 'right_click', 'drag'].includes(action) && args.element === undefined) {
+      return approval('coordinates', '操作未识别的屏幕坐标', 'act at unrecognized coordinates', windowTitle)
+    }
+    const keys = (args.keys ?? []).flatMap(key => key.toLowerCase().split('+').map(part => part.trim()))
+    if (action === 'key' && (keys.at(-1) === 'enter' || keys.at(-1) === 'delete' ||
+        (keys.includes('ctrl') && keys.at(-1) === 's'))) {
+      return approval('shortcut', '使用提交、保存或删除按键', 'submit, save or delete with shortcut', windowTitle)
+    }
+    const hit = APPROVAL_PATTERNS.find(item => item.re.test([node?.name, node?.automationId, windowTitle].filter(Boolean).join('\n')))
+    if (!hit) return null
+    return approval(hit.code, hit.label, hit.en, node?.name || windowTitle)
   }
 
   async overlayWaiting(exec, detail) {
     await this.resumePending
     if (this.stopped || exec.signal?.aborted) return
+    if (!this.#canControl(exec) || (this.pendingApproval && !this.#matchesApproval(exec))) return
     this.lastAgent = exec.agent ?? null
     this.overlayRevision += 1
     this.pendingApproval = exec
@@ -248,6 +249,7 @@ export class ComputerUseService {
     this.observationEpoch += 1
     this.overlayRevision += 1
     this.pendingApproval = null
+    this.control = null
     const agent = this.lastAgent
     const receipt = this.overlay.stopRequested()
     try {
@@ -284,22 +286,27 @@ export class ComputerUseService {
    */
   async #execute(args, exec) {
     const action = args.action
-    if (typeof action !== 'string' || !ACTIONS.has(action)) {
-      throw new ComputerError('INVALID_ARGS', `action 必须是 ${[...ACTIONS].join(' | ')} 之一。`)
-    }
     await this.resumePending
     if (exec.signal?.aborted) throw new ComputerError('ABORTED', ABORT_MESSAGE)
     if (this.stopped) {
       return { ok: false, code: 'PAUSED', text: '用户已停止；后续 computer 调用已暂停。在当前会话发送新消息即可恢复。' }
     }
     const state = this.stateFor(exec.agent)
+    const writes = WRITE_ACTIONS.has(action)
+    if (writes && (!this.#canControl(exec) || (this.pendingApproval && !this.#matchesApproval(exec)))) {
+      return this.#failure('DESKTOP_BUSY', '另一个调用正在控制桌面或等待审批。请在它结束后重试。', state)
+    }
+    if (writes) {
+      this.control ??= { owner: this.#ownerFor(exec), sessionId: exec.agent?.session?.id, controller: new AbortController(), lastUse: Date.now(), active: false }
+      if (this.control.active) return this.#failure('DESKTOP_BUSY', '桌面动作仍在执行。请等待回执后重试。', state)
+      this.control.active = true
+    }
+    const control = writes ? this.control : null
     const observationEpoch = this.observationEpoch
     if (this.#matchesApproval(exec)) this.pendingApproval = null
-    const overlayRevision = this.pendingApproval ? null : ++this.overlayRevision
+    const overlayRevision = this.pendingApproval || !this.#canControl(exec) ? null : ++this.overlayRevision
     if (overlayRevision !== null) this.lastAgent = exec.agent ?? null
-    const signal = exec.signal
-      ? AbortSignal.any([exec.signal, this.stopController.signal])
-      : this.stopController.signal
+    const signal = AbortSignal.any([this.stopController.signal, control?.controller.signal, exec.signal].filter(Boolean))
     const assertActive = () => {
       if (signal.aborted) throw new ComputerError('ABORTED', ABORT_MESSAGE)
     }
@@ -315,10 +322,10 @@ export class ComputerUseService {
       }
     }
 
-    if (overlayRevision !== null) await this.overlay.acting(action, args, state)
     try {
+      if (overlayRevision !== null) await this.overlay.acting(action, args, state)
       assertActive()
-      const result = await this.#dispatch(action, args, state, request)
+      const result = await this.#dispatch(action, args, state, request, signal)
       assertActive()
       if (overlayRevision === this.overlayRevision) await this.overlay.after(action, args, state, result)
       return result
@@ -329,7 +336,23 @@ export class ComputerUseService {
       }
       if (overlayRevision === this.overlayRevision) await this.overlay.failed(action, args, state, error)
       throw error
+    } finally {
+      if (control) {
+        control.active = false
+        control.lastUse = Date.now()
+      }
     }
+  }
+
+  #ownerFor(exec) {
+    return exec.agent?.session?.id ?? exec.agent ?? this.anonymous
+  }
+
+  #canControl(exec) {
+    if (this.control && !this.control.active && Date.now() - this.control.lastUse > 120_000) {
+      this.control = null
+    }
+    return !this.control || this.control.owner === this.#ownerFor(exec)
   }
 
   /**
@@ -337,7 +360,7 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #dispatch(action, args, state, request) {
+  async #dispatch(action, args, state, request, signal) {
     switch (action) {
       case 'observe':
         return this.#observe(args, state, request)
@@ -347,10 +370,13 @@ export class ComputerUseService {
         return this.#activate(args, state, request)
       case 'screenshot':
         return this.#screenshot(args, state, request)
+      case 'zoom':
+        return this.#screenshot({ ...args, scale: args.scale ?? 2 }, state, request)
       case 'diagnose':
         return this.#diagnose(request)
-      case 'move':
-        return this.#move(args, state, request)
+      case 'wait':
+        await delay(args.duration_ms, undefined, { signal })
+        return { ok: true, text: `已等待 ${args.duration_ms} ms；需要确认界面变化时请 observe。` }
       case 'launch':
         return this.#launch(args, state, request)
       default:
@@ -441,9 +467,9 @@ export class ComputerUseService {
    */
   async #screenshot(args, state, request) {
     const window = await this.#resolveWindow(args, state, request)
-    const directory = join(tmpdir(), 'dsh-computer-use', 'shots')
-    mkdirSync(directory, { recursive: true })
-    const path = join(directory, `shot-${Date.now()}-${Math.random().toString(36).slice(2, 8)}.png`)
+    mkdirSync(this.shots, { recursive: true })
+    this.#pruneShots()
+    const path = join(this.shots, `${randomUUID()}.png`)
     const result = await request('screenshot', {
       windowId: window,
       outPath: path,
@@ -452,10 +478,45 @@ export class ComputerUseService {
       region: Array.isArray(args.region) ? args.region : undefined,
       scale: args.scale ?? 1,
     })
+    let image
+    if (this.attachScreenshot && result.bytes <= 2_000_000) {
+      try {
+        const stored = await this.attachScreenshot({ data: readFileSync(path), mediaType: 'image/png', name: 'screenshot.png' })
+        if (stored) {
+          const { attachmentId, mediaType, bytes, width, height } = stored
+          image = { attachmentId, mediaType, bytes, width, height }
+        }
+      } catch (error) {
+        this.logger(`screenshot attachment: ${error.message}`)
+      }
+    }
+    const next = image ? '附图可用于检查界面。' : '使用 read_image 的 file_path 参数查看截图。'
     return {
       ok: true,
       window,
-      text: `screenshot=${result.path}\nsize=${result.width}x${result.height} bytes=${result.bytes} grid=${result.grid ? result.gridSize : 'off'} scale=${result.scale ?? 1}${Array.isArray(result.region) ? ` region=${result.region.join(',')}` : ''}\nNext: call read_image on the path to view the grid, then click with x/y (window-relative physical pixels; x/y are the labels in the image). AX tree remains the primary path; use this when the tree is empty or not actionable.`,
+      image_path: path,
+      image,
+      text: `screenshot=${path}\nsize=${result.width}x${result.height} bytes=${result.bytes} grid=${result.grid ? result.gridSize : 'off'} scale=${result.scale ?? 1}${Array.isArray(result.region) ? ` region=${result.region.join(',')}` : ''}\n${next} 坐标使用窗口相对物理像素。截图不会自动刷新 state_id。`,
+    }
+  }
+
+  #pruneShots() {
+    const cutoff = Date.now() - SHOT_TTL_MS
+    try {
+      const files = readdirSync(this.shots).map(name => {
+        const path = join(this.shots, name)
+        return { path, time: statSync(path).mtimeMs }
+      }).sort((a, b) => b.time - a.time)
+      for (const [index, file] of files.entries()) {
+        if (index >= 49 || file.time < cutoff) rmSync(file.path, { force: true })
+      }
+      for (const entry of readdirSync(SHOTS_ROOT, { withFileTypes: true })) {
+        if (!entry.isDirectory() || !/^[0-9a-f-]{36}$/.test(entry.name)) continue
+        const path = join(SHOTS_ROOT, entry.name)
+        if (path !== this.shots && statSync(path).mtimeMs < cutoff) rmSync(path, { recursive: true, force: true })
+      }
+    } catch (error) {
+      this.logger(`screenshot cleanup: ${error.message}`)
     }
   }
 
@@ -468,34 +529,6 @@ export class ComputerUseService {
    * @param {any} args
    * @param {any} state
    */
-  async #move(args, state, request) {
-    const hasElement = args.element !== undefined
-    const hasPoint = args.x !== undefined || args.y !== undefined
-    if (hasElement && hasPoint) throw new ComputerError('INVALID_ARGS', 'element 与 x/y 互斥。')
-    if (!hasElement && !hasPoint) throw new ComputerError('INVALID_ARGS', '需要 element 或 x/y。')
-    let x = args.x
-    let y = args.y
-    if (hasElement) {
-      if (!state.current) return this.#failure('NO_OBSERVATION', 'move(element) 需要先 observe。', state)
-      const node = state.current.nodes?.[args.element - 1]
-      if (!node || !Array.isArray(node.bbox)) return this.#failure('STALE_STATE', `元素 ${args.element} 没有可用坐标。`, state)
-      const origin = state.current.window?.bounds ?? [0, 0]
-      x = node.bbox[0] + Math.floor(node.bbox[2] / 2) - origin[0]
-      y = node.bbox[1] + Math.floor(node.bbox[3] / 2) - origin[1]
-    }
-    if (!isFiniteNumber(x) || !isFiniteNumber(y)) throw new ComputerError('INVALID_ARGS', 'x 和 y 必须同时是数字。')
-    const window = await this.#resolveWindow(args, state, request)
-    const result = await request('input', {
-      windowId: window,
-      event: { type: 'move', x, y },
-    })
-    return {
-      ok: true,
-      window,
-      text: `move hwnd=${window} cursor=(${result.cursor?.join(',') ?? '?'})${result.dispatched === false ? ' (not dispatched)' : ''}`,
-    }
-  }
-
   /**
    * One state-changing action.
    * @param {string} action
@@ -513,11 +546,7 @@ export class ComputerUseService {
       return this.#failure('STALE_STATE', `window=${args.window} 与当前观察的 hwnd=${state.current.window?.id} 不一致；请先 observe 该窗口。`, state)
     }
 
-    const stateId = args.state_id === undefined ? state.current.stateId : args.state_id
-    if (args.state_id !== undefined && !Number.isInteger(args.state_id)) {
-      throw new ComputerError('INVALID_ARGS', 'state_id 必须是整数。')
-    }
-    if (action === 'click' || action === 'double_click' || action === 'right_click' || action === 'perform_action') requireSingleTarget(args, false)
+    if (['click', 'double_click', 'right_click', 'perform_action', 'move', 'drag'].includes(action)) requireSingleTarget(args, false)
     if (action === 'perform_action') {
       if (!['invoke', 'toggle', 'select', 'expand', 'collapse', 'value', 'scroll'].includes(args.pattern)) {
         throw new ComputerError('INVALID_ARGS', 'perform_action 需要 pattern=invoke|toggle|select|expand|collapse|value|scroll。')
@@ -545,7 +574,7 @@ export class ComputerUseService {
       throw new ComputerError('INVALID_ARGS', 'scroll 的 element 与 x/y 互斥。')
     }
 
-    const check = checkAction(state, { stateId, element: args.element })
+    const check = checkAction(state, { stateId: args.state_id, element: args.element, elementId: args.element_id })
     if (!check.ok) return this.#failure(check.code, check.message, state)
 
     const event = this.#buildEvent(action, args, check.node)
@@ -559,6 +588,11 @@ export class ComputerUseService {
       includeOffscreen: before.includeOffscreen,
       elementIndex: args.element,
       elementRole: check.node?.role,
+      elementId: check.node?.elementId,
+      windowPid: before.window.pid,
+      windowGeneration: before.windowGeneration,
+      windowBounds: before.window.bounds,
+      restoreForeground: this.restoreForeground,
       event,
     }, 60_000)
 
@@ -577,6 +611,8 @@ export class ComputerUseService {
         code: args.expect === 'no_change' ? 'EXPECTATION_UNVERIFIED' : undefined,
         via: response.via,
         dispatched: response.dispatched ?? true,
+        verified: false,
+        verification: response.observationCode === 'WINDOW_GONE' ? 'target_window_closed' : 'observation_unavailable',
         text: `action=${action} via=${response.via} 已送达。操作后未取得目标窗口的新观察，请先 observe。\n${response.observationError ?? ''}${windows}`,
       }
     }
@@ -592,6 +628,8 @@ export class ComputerUseService {
         changed: true,
         via: response.via,
         dispatched: response.dispatched ?? true,
+        verified: true,
+        verification: 'tree_changed',
         text: `Error: [EXPECTATION_FAILED] 你声明 expect=no_change，但界面发生了变化（+${diff.added.length} -${diff.removed.length} ~${diff.changed}）。\n${this.#actionText(action, args, check.node, response, before, after, diff, changed)}`,
       }
     }
@@ -602,6 +640,8 @@ export class ComputerUseService {
       changed,
       via: response.via,
       dispatched: response.dispatched ?? true,
+      verified: changed || args.expect === 'no_change',
+      verification: changed ? 'tree_changed' : 'tree_unchanged',
       text: this.#actionText(action, args, check.node, response, before, after, diff, changed),
     }
   }
@@ -630,6 +670,10 @@ export class ComputerUseService {
         return { type: 'setValue', value: args.text }
       case 'scroll':
         return { type: 'scroll', direction: args.direction, amount: clampInt(args.amount, 3, 1, 20), x: point?.x, y: point?.y }
+      case 'move':
+        return { type: 'move', ...point }
+      case 'drag':
+        return { type: 'drag', ...point, toX: args.to_x, toY: args.to_y, button: args.button ?? 'left' }
       case 'perform_action':
         return { type: 'perform', pattern: args.pattern, value: args.text, direction: args.direction, amount: clampInt(args.amount, 3, 1, 20) }
       default:
@@ -654,7 +698,7 @@ export class ComputerUseService {
       `action=${action}${target}${pattern} via=${response.via ?? 'unknown'} changed=${changed} state_id=${after.stateId}`,
       formatDiff(diff),
     ]
-    if (response.foregroundChanged) lines.push('note: 为输入切换了前台窗口（发送后未恢复）')
+    if (response.foregroundChanged) lines.push(`foreground_restored=${response.foregroundRestored === true}`)
     if (response.cursor) lines.push(`cursor=(${response.cursor.join(',')})`)
     const beforeIds = new Set((before.windows ?? []).map(item => item.id))
     const newWindows = (after.windows ?? []).filter(item => !beforeIds.has(item.id))

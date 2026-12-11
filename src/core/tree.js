@@ -39,6 +39,8 @@ export function formatNode(node) {
   if (node.offscreen) parts.push('offscreen')
   if (node.enabled === false) parts.push('disabled')
   if (node.actionable) parts.push('actionable')
+  if (node.isPassword) parts.push('password')
+  if (node.elementId) parts.push(`ref=${clipName(node.elementId, 80)}`)
   return indent + parts.join(' ')
 }
 
@@ -128,6 +130,7 @@ function formatOneWindow(window) {
   const tags = []
   if (window.minimized) tags.push('minimized')
   if (window.foreground) tags.push('foreground')
+  if (window.isDialog) tags.push('dialog')
   if (window.integrity && window.integrity !== 'High') tags.push(`integrity=${window.integrity}`)
   return `hwnd=${window.id} pid=${window.pid} ${quote(window.title)} [${window.className ?? ''}]${size}${where}${tags.length ? ` ${tags.join(' ')}` : ''}`
 }

@@ -34,6 +34,10 @@ export function apply(ctx, config = {}) {
       taskbarBadge: config.taskbarBadge,
       trayFallback: config.trayFallback,
     },
+    restoreForeground: config.restoreForeground !== false,
+    attachScreenshot: config.inlineScreenshots === true
+      ? (image) => ctx.get('attachments')?.saveImage(image)
+      : undefined,
   })
 
   ctx.effect(() => ctx.tools.register({
@@ -66,8 +70,10 @@ export function apply(ctx, config = {}) {
     if (!event) return
     const session = args.find(item => item && typeof item === 'object' && item !== event && typeof item.id === 'string' && item.id.length > 0)
     const sessionId = event.sessionId ?? session?.id
-    const outcome = typeof event.outcome === 'string' ? event.outcome : event.outcome?.kind
-    const endedEarly = ['aborted', 'cancelled', 'canceled', 'error', 'failed'].includes(outcome ?? event.status)
+    const outcome = typeof event.outcome === 'string'
+      ? event.outcome
+      : event.outcome?.kind ?? event.reason?.kind ?? event.data?.reason?.kind ?? event.status
+    const endedEarly = ['abort', 'aborted', 'cancel', 'cancelled', 'canceled', 'error', 'failed', 'user'].includes(outcome)
     if (event.type === 'turn/end') void service.turnEnded(sessionId, endedEarly)
     else service.turnStarted(sessionId)
   }))

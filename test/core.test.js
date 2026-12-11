@@ -75,6 +75,8 @@ test('checkAction rejects a missing element or changed role', () => {
   assert.equal(missing.code, 'STALE_STATE')
   const role = checkAction(state, { element: 2, role: 'ControlType.Edit' })
   assert.equal(role.code, 'STALE_STATE')
+  const identity = checkAction(state, { element: 2, elementId: 'uia:changed' })
+  assert.equal(identity.code, 'STALE_STATE')
 })
 
 test('checkAction rejects a new top-level window and a vanished target', () => {

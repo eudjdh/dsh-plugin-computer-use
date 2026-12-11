@@ -86,6 +86,7 @@ namespace DshCu
         public string Title;
         public string ClassName;
         public int Pid;
+        public long Owner;
         public string Integrity;
         public int X, Y, W, H;
         public bool Minimized;
@@ -112,6 +113,7 @@ namespace DshCu
         [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hWnd);
         [DllImport("user32.dll")] static extern bool IsWindow(IntPtr hWnd);
         [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] static extern IntPtr GetWindow(IntPtr hWnd, uint command);
         [DllImport("user32.dll")] static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);
         [DllImport("user32.dll")] static extern IntPtr WindowFromPoint(POINT pt);
         [DllImport("user32.dll")] static extern IntPtr GetAncestor(IntPtr hwnd, uint flags);
@@ -245,6 +247,7 @@ namespace DshCu
             int pid;
             GetWindowThreadProcessId(h, out pid);
             w.Pid = pid;
+            w.Owner = (long)GetWindow(h, 4);
             w.Integrity = IntegrityOfProcess(pid);
             RECT r;
             if (Frame(h, out r)) { w.X = r.Left; w.Y = r.Top; w.W = r.Right - r.Left; w.H = r.Bottom - r.Top; }
@@ -337,6 +340,19 @@ namespace DshCu
                 if (i + 1 < count) System.Threading.Thread.Sleep(50);
             }
             return 0;
+        }
+
+        public static int Button(int button, bool down)
+        {
+            int flag;
+            if (button == 1) flag = down ? 0x0008 : 0x0010;
+            else if (button == 2) flag = down ? 0x0020 : 0x0040;
+            else flag = down ? 0x0002 : 0x0004;
+            INPUT[] inputs = new INPUT[1];
+            inputs[0].type = 0;
+            inputs[0].U.mi.dwFlags = flag;
+            uint sent = SendInput(1, inputs, Marshal.SizeOf(typeof(INPUT)));
+            return sent == 1 ? 0 : Marshal.GetLastWin32Error();
         }
 
         public static int Wheel(int delta, bool horizontal)

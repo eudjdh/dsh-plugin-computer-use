@@ -160,22 +160,22 @@ stdout 每行一个 JSON；请求 `{id, method, params}`，响应 `{id, ok, resu
 
 ## 7. 已知限制
 
-- **审批闸与用户接管已接**：危险 click/type/perform_action/launch 走 DSH approval；真实鼠标/键盘输入（低层钩子）会停止并暂停；审批以目标元素名为准，避免页面标题误报。Delete Account E2E 已通过。
+- **审批闸与用户接管已接**：危险动作和 `launch` 走 DSH approval；真实鼠标按下、滚轮或键盘输入会停止并暂停，移动鼠标继续旁观；审批结合控件属性、快捷键和目标文字。Delete Account E2E 已通过。
 - **树哈希已归一化**：内存用量、耗时、百分比、时钟等易变文本不参与 treeHash；同一 state_id 的点击不再被这些文本误伤。
 - **OVERLAY_* 文案已修复**（英文），AX_FAILED/INPUT_FAILED 同类 mojibake 一并修复。
 - **没有实时画面面板/视觉兜底**：截图落盘给用户看，不进入模型上下文；视觉兜底按 D19 放到最后。
 - **树是平铺编号**：没有层级缩进；对点击定位无影响，对阅读稍差。
 - **过滤策略**：未命名且无 hwnd 的 Pane/Group 被跳过；只靠自绘、完全无 UIA 的窗口只剩窗口根节点，需要 `x/y` 兜底。
 - **`set_value` 只走 ValuePattern**；WinForms 没有 ValuePattern 时用 `type`。
-- **`type`/`key` 需要前台**：会 `Activate` 目标窗口并回执 `foregroundChanged`；元素点击仍可后台。
+- **`type`/`key` 需要前台**：会 `Activate` 目标窗口并回执 `foregroundChanged`，默认尝试恢复原前台窗口；元素点击仍可后台。
 - **多屏 / 混合 DPI / PowerShell 7** 未做回归；后端固定用 `powershell.exe`（5.1）以保证 UIAutomationClient 可用。
 - 当前安装是**本地 linked bundle**（profile 依赖 `link:D:/项目/...`），移动仓库会断；分发前应打包。
-- `launch` / `zoom` / `perform_action` 未实现。
+- `drag`、`wait`、`zoom` 已加入工具契约；实时画面面板、Web DOM 独立后端和 Windows 事件监听仍未实现。
 
 ## 8. 下一步
 
 - **M4**：右侧实时画面 + 动作叠加层 + 时间线。
-- **M5**：`tools/pre-execute` + `ctx.approval` 分级审批；用户一动鼠标自动暂停。
+- **M5**：完善 `tools/pre-execute` + `ctx.approval` 分级审批，加入更完整的 Windows 事件监听和多 Agent 观测隔离。
 - 打包安装、多显示器/混合 DPI、PowerShell 7、`launch`、截图回灌模型。
 
 ## 边界与配置
