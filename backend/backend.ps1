@@ -772,13 +772,18 @@ function Invoke-TypeAction {
     $fgBefore = Set-WindowForegroundForInput $Window
     Assert-InputAllowed
     $uiaTarget = $Element -is [System.Windows.Automation.AutomationElement]
+    $focusRequired = $false
     if ($uiaTarget) {
-        try { $Element.SetFocus() } catch { Throw-Code 'FOCUS_FAILED' '指定的元素无法取得焦点。' }
+        $canFocus = $false
+        try { $canFocus = [bool]$Element.Current.IsKeyboardFocusable } catch { $canFocus = $false }
+        if ($canFocus) {
+            try { $Element.SetFocus(); $focusRequired = $true } catch { Throw-Code 'FOCUS_FAILED' '指定的元素无法取得焦点。' }
+        }
     }
     Start-Sleep -Milliseconds 40
     Assert-InputAllowed
     $focused = $true
-    if ($uiaTarget) { try { $focused = [bool]$Element.Current.HasKeyboardFocus } catch { $focused = $false } }
+    if ($focusRequired) { try { $focused = [bool]$Element.Current.HasKeyboardFocus } catch { $focused = $false } }
     if ([long][DshCu.Native]::Foreground() -ne $Window.id -or -not $focused) {
         Throw-Code 'FOCUS_FAILED' '输入前目标窗口或控件已失去焦点；未发送文字。'
     }
