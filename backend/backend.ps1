@@ -66,7 +66,7 @@ function Invoke-Compiler {
     if (Test-Path -LiteralPath $OutputPath) { return }
     $temp = "$OutputPath.$([Guid]::NewGuid().ToString('N')).tmp"
     try {
-        $compilerOutput = & $Compiler @Arguments ('/out:' + $temp) 2>&1
+        $compilerOutput = & $Compiler ('/out:' + $temp) @Arguments 2>&1
         if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $temp)) {
             Throw-Code $ErrorCode (($compilerOutput | Out-String).Trim())
         }

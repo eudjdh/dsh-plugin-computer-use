@@ -92,6 +92,8 @@ export function apply(ctx, config = {}) {
       ctx.effect(() => skills.register({
         name: 'computer-use-windows',
         description: 'Operate the Windows desktop through the computer tool: observe numbered UIA elements, act with a state_id, and verify every step.',
+        source: 'custom',
+        provider: 'computer-use-windows',
         content,
         invocation: { modelInvocable: true, userInvocable: true },
       }))
