@@ -86,6 +86,7 @@ namespace DshCu
         public long Handle;
         public string Title;
         public string ClassName;
+        public string ProcessName;
         public int Pid;
         public long Owner;
         public string Integrity;
@@ -360,6 +361,7 @@ namespace DshCu
             GetWindowThreadProcessId(h, out pid);
             w.Pid = pid;
             w.Owner = (long)GetWindow(h, 4);
+            try { w.ProcessName = System.Diagnostics.Process.GetProcessById(pid).ProcessName; } catch { w.ProcessName = ""; }
             w.Integrity = IntegrityOfProcess(pid);
             RECT r;
             if (Frame(h, out r)) { w.X = r.Left; w.Y = r.Top; w.W = r.Right - r.Left; w.H = r.Bottom - r.Top; }

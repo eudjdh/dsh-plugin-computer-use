@@ -11,6 +11,7 @@ import { createAgentState, acceptObservation, checkAction } from './core/state.j
 import { diffNodes, formatDiff, formatObservation, formatWindows } from './core/tree.js'
 import { validateArgs, WRITE_ACTIONS } from './definition.js'
 import { OverlayStatus } from './overlay.js'
+import { AppPermissions, appKeyOf } from './permissions.js'
 
 const INPUT_METHODS = new Set(['input', 'activate', 'launch'])
 const ABORT_MESSAGE = '调用已取消。已送达的输入可能已改变界面，请重新 observe。'
@@ -26,10 +27,17 @@ function newWindowsSince(before, windows) {
   return (windows ?? []).filter(item => !beforeIds.has(item.id) && isRelevantWindow(item, before.window))
 }
 
-function approval(code, zh, en, target) {
+function approval(code, zh, en, target, whyZh = '', whyEn = '') {
   const suffix = target ? ` (${String(target).slice(0, 160)})` : ''
-  const reason = `需要你的确认：${zh}${suffix}`
-  return { code, reason, displayReason: { en: `Approval required: ${en}${suffix}`, zh: reason } }
+  const reason = `需要你的确认：${zh}${suffix}${whyZh ? `。${whyZh}` : ''}`
+  return {
+    code,
+    reason,
+    displayReason: {
+      en: `Approval required: ${en}${suffix}${whyEn ? `. ${whyEn}` : ''}`,
+      zh: reason,
+    },
+  }
 }
 /** Operations that require a one-shot approval before injection (D10/D18). */
 const APPROVAL_PATTERNS = [
@@ -123,8 +131,20 @@ export class ComputerUseService {
     this.overlayRevision = 0
     this.pendingApproval = null
     this.control = null
-    this.restoreForeground = options.restoreForeground === true
+    this.restoreForeground = typeof options.restoreForeground === 'function'
+      ? () => options.restoreForeground() !== false
+      : () => options.restoreForeground === true
+    this.shouldAttachScreenshot = typeof options.shouldAttachScreenshot === 'function'
+      ? () => options.shouldAttachScreenshot() !== false
+      : () => true
     this.attachScreenshot = options.attachScreenshot
+    this.previewWindows = new Map()
+    this.previewCache = new Map()
+    this.previewPending = new Map()
+    this.previewInfo = new Map()
+    this.permissions = new AppPermissions(options.permissionsFile)
+    this.apps = new Map()
+    this.windowApps = new Map()
     this.shots = join(SHOTS_ROOT, randomUUID())
     /** @type {WeakMap<object, ReturnType<typeof createAgentState>>} */
     this.states = new WeakMap()
@@ -156,7 +176,134 @@ export class ComputerUseService {
   /** Stop the backend. */
   async dispose() {
     await this.backend.dispose()
+    this.previewWindows.clear()
+    this.previewCache.clear()
+    this.previewPending.clear()
+    this.previewInfo.clear()
     rmSync(this.shots, { recursive: true, force: true })
+  }
+
+  #sessionKey(exec) {
+    const id = exec?.agent?.session?.id
+    return typeof id === 'string' && id.length > 0 ? id : null
+  }
+
+  #rememberPreviewWindow(exec, state, action) {
+    const key = this.#sessionKey(exec)
+    if (!key) return
+    const windowId = state?.current?.window?.id ?? state?.lastWindow
+    if (!Number.isInteger(windowId)) return
+    this.previewWindows.set(key, windowId)
+    this.previewInfo.set(key, {
+      window: windowId,
+      title: state?.current?.window?.title ?? this.previewInfo.get(key)?.title ?? '',
+      action: typeof action === 'string' ? action : '',
+      at: Date.now(),
+    })
+  }
+
+  /**
+   * Current preview facts for one session (window title, last action, time).
+   * @param {string} sessionId
+   */
+  previewStatus(sessionId) {
+    if (typeof sessionId !== 'string' || !this.previewWindows.has(sessionId)) return null
+    const info = this.previewInfo.get(sessionId)
+    if (!info) return null
+    return { ...info, hasPreview: true }
+  }
+
+  /** Most recently operated session with a live preview, or null when stale. */
+  latestPreviewInfo() {
+    let best = null
+    for (const [sessionId, info] of this.previewInfo) {
+      if (!this.previewWindows.has(sessionId)) continue
+      if (!best || info.at > best.at) best = { ...info, sessionId }
+    }
+    if (!best || Date.now() - best.at > 10 * 60 * 1000) return null
+    return best
+  }
+
+  #rememberApp(window) {
+    const key = appKeyOf(window)
+    if (!key) return
+    const previous = this.apps.get(key)
+    this.apps.set(key, {
+      title: typeof window.title === 'string' && window.title ? window.title : previous?.title ?? '',
+      lastSeenAt: Date.now(),
+    })
+  }
+
+  #permissionOf(window) {
+    return this.permissions.get(appKeyOf(window))
+  }
+
+  /** Applications this activation has seen, merged with stored permissions. */
+  listApps() {
+    const result = new Map()
+    for (const [key, app] of this.apps) {
+      result.set(key, { key, title: app.title, lastSeenAt: app.lastSeenAt, permission: this.permissions.get(key) })
+    }
+    for (const [key, permission] of this.permissions.entries()) {
+      if (!result.has(key)) result.set(key, { key, title: '', lastSeenAt: 0, permission })
+    }
+    return [...result.values()].sort((left, right) => (right.lastSeenAt - left.lastSeenAt) || left.key.localeCompare(right.key))
+  }
+
+  /**
+   * Set one application's permission ('ask' | 'allow' | 'deny').
+   * @param {string} key
+   * @param {string} permission
+   */
+  setAppPermission(key, permission) {
+    const normalized = typeof key === 'string' ? key.trim().toLowerCase() : ''
+    const outcome = this.permissions.set(normalized, String(permission ?? ''))
+    return { ...outcome, apps: this.listApps() }
+  }
+
+  /**
+   * Latest live preview frame for one session (PNG bytes), captured on demand.
+   * Returns null until the session has observed a window or when capture fails.
+   * @param {string} sessionId
+   */
+  async preview(sessionId) {
+    if (typeof sessionId !== 'string' || sessionId.length === 0) return null
+    const windowId = this.previewWindows.get(sessionId)
+    if (!Number.isInteger(windowId)) return null
+    const cached = this.previewCache.get(sessionId)
+    if (cached && Date.now() - cached.at < 1000) return cached.png
+    const pending = this.previewPending.get(sessionId)
+    if (pending) return pending
+    const task = (async () => {
+      try {
+        mkdirSync(this.shots, { recursive: true })
+        const path = join(this.shots, `preview-${randomUUID()}.png`)
+        await this.backend.request('screenshot', {
+          windowId,
+          outPath: path,
+          grid: false,
+          gridSize: 200,
+          region: undefined,
+          scale: 0.5,
+        }, 8_000)
+        const png = readFileSync(path)
+        rmSync(path, { force: true })
+        this.previewCache.set(sessionId, { at: Date.now(), png })
+        if (this.previewCache.size > 16) {
+          const oldest = this.previewCache.keys().next().value
+          if (oldest !== undefined) this.previewCache.delete(oldest)
+        }
+        return png
+      } catch {
+        this.previewWindows.delete(sessionId)
+        this.previewCache.delete(sessionId)
+        return null
+      } finally {
+        this.previewPending.delete(sessionId)
+      }
+    })()
+    this.previewPending.set(sessionId, task)
+    return task
   }
 
   /** The host's turn ended: leave a persistent completion receipt on the desktop. */
@@ -194,31 +341,40 @@ export class ComputerUseService {
     const action = args?.action
     if (validateArgs(args)) return null
     if (action === 'launch') {
-      return approval('launch', '启动程序或打开资源', 'launch', [args.app, ...(args.args ?? [])].join(' '))
+      return approval('launch', '启动程序或打开资源', 'launch', [args.app, ...(args.args ?? [])].join(' '),
+        '被启动的程序可以访问你的桌面与文件', 'A launched program can access your desktop and files')
     }
     if (!['click', 'double_click', 'right_click', 'drag', 'type', 'set_value', 'key', 'perform_action'].includes(action)) return null
     const state = this.stateFor(agent)
     const snapshot = state.current
     if (snapshot?.stateId !== args.state_id) return null
+    if (this.#permissionOf(snapshot.window) === 'allow') return null
     const node = args.element === undefined
       ? snapshot.nodes?.find(item => item.focused)
       : snapshot.nodes?.[args.element - 1]
     const windowTitle = snapshot.window?.title ?? ''
     if (node?.isPassword && ['type', 'set_value', 'key', 'perform_action'].includes(action)) {
-      return approval('password', '操作密码字段', 'access password field', windowTitle)
+      return approval('password', '操作密码字段', 'access password field', windowTitle,
+        '输入的内容可能被该窗口读取，请确认这是你信任的界面', 'Text you type can be read by this window; confirm it is trusted')
     }
     if (['click', 'double_click', 'right_click', 'drag'].includes(action) && args.element === undefined) {
-      return approval('coordinates', '操作未识别的屏幕坐标', 'act at unrecognized coordinates', windowTitle)
+      return approval('coordinates', '操作未识别的屏幕坐标', 'act at unrecognized coordinates', windowTitle,
+        '该位置没有对应的可识别元素，可能点到意想不到的控件', 'No recognized element is at this point; it may hit an unintended control')
     }
     const keys = (args.keys ?? []).flatMap(key => key.toLowerCase().split('+')).map(key => key.trim()).filter(Boolean)
     if (action === 'key' && (['enter', 'return', 'delete', 'del'].includes(keys.at(-1)) ||
         ((keys.includes('ctrl') || keys.includes('control')) && keys.at(-1) === 's'))) {
-      return approval('shortcut', '使用提交、保存或删除按键', 'submit, save or delete with shortcut', windowTitle)
+      return approval('shortcut', '使用提交、保存或删除按键', 'submit, save or delete with shortcut', windowTitle,
+        '该快捷键可能提交表单、保存文件或删除内容', 'This shortcut may submit, save, or delete')
     }
-    if (action === 'type' && !node) return approval('unknown_input', '向未识别的输入字段写入内容', 'type into an unidentified field', windowTitle)
+    if (action === 'type' && !node) {
+      return approval('unknown_input', '向未识别的输入字段写入内容', 'type into an unidentified field', windowTitle,
+        '没有识别到输入框，文字可能进入错误的位置', 'No input field was identified; the text may land in the wrong place')
+    }
     const hit = APPROVAL_PATTERNS.find(item => item.re.test([node?.name, node?.automationId, windowTitle].filter(Boolean).join('\n')))
     if (!hit) return null
-    return approval(hit.code, hit.label, hit.en, node?.name || windowTitle)
+    return approval(hit.code, hit.label, hit.en, node?.name || windowTitle,
+      '目标名称或窗口标题包含敏感操作关键词，请确认这是你想做的操作', 'The target name or window title matched a sensitive-action keyword; confirm this is intended')
   }
 
   async overlayWaiting(exec, detail) {
@@ -304,6 +460,10 @@ export class ComputerUseService {
       return { ok: false, code: 'PAUSED', text: '用户已停止；后续 computer 调用已暂停。在当前会话发送新消息即可恢复。' }
     }
     const state = this.stateFor(exec.agent)
+    const appKey = appKeyOf(state.current?.window)
+    if (appKey && this.permissions.get(appKey) === 'deny' && action !== 'diagnose' && action !== 'windows') {
+      return this.#failure('APP_DENIED', `应用 ${appKey} 已被设为「拒绝」；请在 Plugins → 电脑操作（Windows）的配置页把应用权限改为「询问」或「允许」。`, state)
+    }
     const writes = WRITE_ACTIONS.has(action)
     if (writes && (!this.#canControl(exec) || (this.pendingApproval && !this.#matchesApproval(exec)))) {
       return this.#failure('DESKTOP_BUSY', '另一个调用正在控制桌面或等待审批。请在它结束后重试。', state)
@@ -341,13 +501,23 @@ export class ComputerUseService {
       if (overlayRevision !== null) await this.overlay.acting(action, args, state)
       assertActive()
       const result = await this.#dispatch(action, args, state, request, signal)
+      this.#rememberPreviewWindow(exec, state, action)
+      this.#rememberApp(state?.current?.window)
       assertActive()
       if (overlayRevision === this.overlayRevision) await this.overlay.after(action, args, state, result)
       return result
     } catch (error) {
       if (signal.aborted) error = new ComputerError('ABORTED', ABORT_MESSAGE)
       if (observationEpoch === this.observationEpoch) {
-        if (error.code === 'WINDOW_GONE') this.#forgetWindow(state, args.window ?? state.current?.window?.id ?? state.lastWindow)
+        if (error.code === 'WINDOW_GONE') {
+          this.#forgetWindow(state, args.window ?? state.current?.window?.id ?? state.lastWindow)
+          const key = this.#sessionKey(exec)
+          if (key) {
+            this.previewWindows.delete(key)
+            this.previewCache.delete(key)
+            this.previewInfo.delete(key)
+          }
+        }
         if (['ABORTED', 'POINTER_MOVED', 'BACKEND_TIMEOUT', 'INPUT_PARTIAL'].includes(error.code)) state.current = null
       }
       if (overlayRevision === this.overlayRevision) await this.overlay.failed(action, args, state, error)
@@ -414,7 +584,12 @@ export class ComputerUseService {
       maxDepth,
       includeOffscreen: args.include_offscreen === true,
     })
+    if (this.#permissionOf(result.window) === 'deny') {
+      return this.#failure('APP_DENIED', `应用 ${appKeyOf(result.window)} 已被设为「拒绝」；请在 Plugins → 电脑操作（Windows）的配置页把应用权限改为「询问」或「允许」。`, state)
+    }
     const snapshot = acceptObservation(state, result)
+    const observedKey = appKeyOf(result.window)
+    if (observedKey) this.windowApps.set(result.window.id, observedKey)
     // Ledger of windows that appeared without being observed: the model must look
     // at a dialog before any further injection, even if the action that opened it
     // already succeeded.
@@ -448,9 +623,16 @@ export class ComputerUseService {
   /** @param {any} state */
   async #windows(state, request) {
     const result = await request('windows')
-    const live = new Set((result.windows ?? []).map(item => item.id))
+    const all = result.windows ?? []
+    for (const window of all) {
+      const key = appKeyOf(window)
+      if (key) this.windowApps.set(window.id, key)
+      if (this.#permissionOf(window) !== 'deny') this.#rememberApp(window)
+    }
+    const allowed = all.filter(window => this.#permissionOf(window) !== 'deny')
+    const live = new Set(allowed.map(item => item.id))
     state.blockedWindows = state.blockedWindows.filter(item => live.has(item.id))
-    const windows = result.windows?.filter(window => isRelevantWindow(window)) ?? []
+    const windows = allowed.filter(window => isRelevantWindow(window))
     const lines = [formatWindows({ ...result, windows })]
     if (state.blockedWindows?.length) {
       lines.push(`pending_new_window: ${state.blockedWindows.map(item => `hwnd=${item.id} "${item.title}"`).join('; ')} — 需要先 observe`)
@@ -464,6 +646,10 @@ export class ComputerUseService {
    */
   async #activate(args, state, request) {
     const window = await this.#resolveWindow(args, state, request)
+    const windowKey = this.windowApps.get(window)
+    if (windowKey && this.permissions.get(windowKey) === 'deny') {
+      return this.#failure('APP_DENIED', `应用 ${windowKey} 已被设为「拒绝」；请在配置页把应用权限改为「询问」或「允许」。`, state)
+    }
     const result = await request('activate', { windowId: window })
     state.current = null
     state.lastWindow = undefined
@@ -484,6 +670,28 @@ export class ComputerUseService {
    */
   async #screenshot(args, state, request) {
     const window = await this.#resolveWindow(args, state, request)
+    const shotKey = appKeyOf(state.current?.window) || this.windowApps.get(window)
+    if (shotKey && this.permissions.get(shotKey) === 'deny') {
+      return this.#failure('APP_DENIED', `应用 ${shotKey} 已被设为「拒绝」；请在配置页把应用权限改为「询问」或「允许」。`, state)
+    }
+    let region = Array.isArray(args.region) ? args.region : undefined
+    if (!region && Number.isInteger(args.element)) {
+      const observed = state.current
+      if (!observed || (args.window !== undefined && args.window !== observed.window?.id)) {
+        return this.#failure('NO_OBSERVATION', 'screenshot(element) 需要先 observe 这个窗口。', state)
+      }
+      const node = observed.nodes?.[args.element - 1]
+      if (!node || !Array.isArray(node.bbox)) {
+        return this.#failure('STALE_STATE', `元素 ${args.element} 不在最新观察里；请重新 observe。`, state)
+      }
+      const bounds = Array.isArray(observed.window?.bounds) ? observed.window.bounds : [0, 0, 0, 0]
+      const margin = 12
+      const left = Math.max(0, node.bbox[0] - bounds[0] - margin)
+      const top = Math.max(0, node.bbox[1] - bounds[1] - margin)
+      const width = Math.min(bounds[2] - left, node.bbox[2] + margin * 2)
+      const height = Math.min(bounds[3] - top, node.bbox[3] + margin * 2)
+      if (width > 0 && height > 0) region = [left, top, width, height]
+    }
     mkdirSync(this.shots, { recursive: true })
     this.#pruneShots()
     const path = join(this.shots, `${randomUUID()}.png`)
@@ -492,11 +700,11 @@ export class ComputerUseService {
       outPath: path,
       grid: args.grid === true,
       gridSize: args.grid_size ?? 200,
-      region: Array.isArray(args.region) ? args.region : undefined,
+      region,
       scale: args.scale ?? 1,
     })
     let image
-    if (this.attachScreenshot && result.bytes <= 2_000_000) {
+    if (this.attachScreenshot && this.shouldAttachScreenshot() && result.bytes <= 2_000_000) {
       try {
         const stored = await this.attachScreenshot({ data: readFileSync(path), mediaType: 'image/png', name: 'screenshot.png' })
         if (stored) {
@@ -610,7 +818,7 @@ export class ComputerUseService {
       windowGeneration: before.window.generation,
       backendPid: before.window.backendPid,
       windowBounds: before.window.bounds,
-      restoreForeground: this.restoreForeground,
+      restoreForeground: this.restoreForeground(),
       event,
     }, 60_000)
 

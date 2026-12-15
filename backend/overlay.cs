@@ -25,6 +25,11 @@ namespace DshCuOverlay
         public string meta { get; set; }
         public string action { get; set; }
         public double[] target { get; set; }
+        public double[] windowRect { get; set; }
+        public double[] dragEnd { get; set; }
+        public string windowTitle { get; set; }
+        public string toolAction { get; set; }
+        public bool animations { get; set; }
         public bool cursor { get; set; }
         public bool canStop { get; set; }
         public string[] steps { get; set; }
@@ -171,7 +176,7 @@ namespace DshCuOverlay
                 return;
             }
 
-            userHook.SetEnabled(phase == "acting" || phase == "thinking");
+            userHook.SetEnabled(phase == "acting");
             if (phase != "done") ClearDoneMark();
             edge.ShowOverlay(message);
             card.ShowOverlay(message);
@@ -284,6 +289,15 @@ namespace DshCuOverlay
         private readonly Ellipse cursorRing;
         private readonly Border cursorTag;
         private readonly DispatcherTimer cursorTimer;
+        private readonly Rectangle windowBox;
+        private readonly Canvas virtualPointer;
+        private readonly Ellipse ripple;
+        private readonly Line dragLine;
+        private readonly DispatcherTimer virtualTimer;
+        private readonly DispatcherTimer rippleTimer;
+        private Point? lastVirtualPoint;
+        private string currentColor = "#5b8cff";
+        private bool animations = true;
         private bool cursorVisible;
 
         public EdgeWindow()
@@ -368,6 +382,51 @@ namespace DshCuOverlay
             layer.Children.Add(targetLabel);
             layer.Children.Add(cursor);
 
+            windowBox = new Rectangle
+            {
+                Stroke = StyleKit.BrushOf("#5b8cff"),
+                StrokeThickness = 1.5,
+                RadiusX = 8,
+                RadiusY = 8,
+                Fill = Brushes.Transparent,
+                Visibility = Visibility.Collapsed,
+                Opacity = .7,
+                Effect = StyleKit.Glow("#5b8cff", .35, 22),
+            };
+            dragLine = new Line
+            {
+                Stroke = StyleKit.BrushOf("#5b8cff"),
+                StrokeThickness = 2,
+                StrokeDashArray = new DoubleCollection { 4, 3 },
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+            };
+            virtualPointer = new Canvas { Width = 32, Height = 32, Visibility = Visibility.Collapsed, IsHitTestVisible = false };
+            var virtualRing = new Ellipse
+            {
+                Width = 32,
+                Height = 32,
+                Stroke = StyleKit.BrushOf("#5b8cff"),
+                StrokeThickness = 1.5,
+                Effect = StyleKit.Glow("#5b8cff", .55, 22),
+            };
+            virtualPointer.Children.Add(virtualRing);
+            ripple = new Ellipse
+            {
+                Width = 64,
+                Height = 64,
+                Stroke = StyleKit.BrushOf("#5b8cff"),
+                StrokeThickness = 2,
+                Visibility = Visibility.Collapsed,
+                IsHitTestVisible = false,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+            };
+
+            layer.Children.Insert(0, windowBox);
+            layer.Children.Add(dragLine);
+            layer.Children.Add(virtualPointer);
+            layer.Children.Add(ripple);
+
             var root = new Grid();
             root.Children.Add(edgeBorder);
             root.Children.Add(layer);
@@ -376,6 +435,10 @@ namespace DshCuOverlay
             SourceInitialized += OnSourceReady;
             cursorTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(30) };
             cursorTimer.Tick += delegate { UpdateCursor(); };
+            virtualTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1200) };
+            virtualTimer.Tick += delegate { virtualTimer.Stop(); virtualPointer.Visibility = Visibility.Collapsed; };
+            rippleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(460) };
+            rippleTimer.Tick += delegate { rippleTimer.Stop(); ripple.Visibility = Visibility.Collapsed; };
         }
 
         private void OnSourceReady(object sender, EventArgs e)
@@ -388,16 +451,36 @@ namespace DshCuOverlay
 
         public void ShowOverlay(OverlayMessage message)
         {
-            SetPhase(message.phase);
+            animations = message.animations;
+            SetPhase(message.phase, animations);
+            ShowWindowHull(message);
 
             if (message.phase == "acting" && message.target != null && message.target.Length == 4)
             {
-                ShowTarget(message.target, message.detail);
+                ShowTarget(message.target, message.detail, animations);
+                if (animations)
+                {
+                    ShowVirtualPointer(message.target);
+                    ShowRipple(message.target);
+                }
+                if (message.dragEnd != null && message.dragEnd.Length >= 2)
+                {
+                    ShowDragLine(message.target, message.dragEnd);
+                }
+                else
+                {
+                    dragLine.Visibility = Visibility.Collapsed;
+                }
             }
             else
             {
+                targetBox.BeginAnimation(UIElement.OpacityProperty, null);
                 targetBox.Visibility = Visibility.Collapsed;
                 targetLabel.Visibility = Visibility.Collapsed;
+                dragLine.Visibility = Visibility.Collapsed;
+                virtualPointer.Visibility = Visibility.Collapsed;
+                ripple.Visibility = Visibility.Collapsed;
+                lastVirtualPoint = null;
             }
 
             bool wantCursor = message.cursor && (message.phase == "acting" || message.phase == "thinking");
@@ -413,21 +496,28 @@ namespace DshCuOverlay
         public void HideOverlay()
         {
             cursorTimer.Stop();
+            virtualTimer.Stop();
+            rippleTimer.Stop();
             cursorVisible = false;
             Hide();
         }
 
         public void ShowPaused()
         {
-            SetPhase("paused");
+            SetPhase("paused", animations);
+            windowBox.Visibility = Visibility.Collapsed;
+            targetBox.BeginAnimation(UIElement.OpacityProperty, null);
             targetBox.Visibility = Visibility.Collapsed;
             targetLabel.Visibility = Visibility.Collapsed;
+            dragLine.Visibility = Visibility.Collapsed;
+            virtualPointer.Visibility = Visibility.Collapsed;
+            ripple.Visibility = Visibility.Collapsed;
             SetCursor(false);
             if (!IsVisible) Show();
             Topmost = true;
         }
 
-        private void SetPhase(string phase)
+        private void SetPhase(string phase, bool animate)
         {
             string color = "#5b8cff";
             double total = 2.8;
@@ -440,6 +530,7 @@ namespace DshCuOverlay
             else if (phase == "done") { color = "#3ddc97"; total = 0; }
             else if (phase == "paused") { color = "#8b95a8"; total = 0; }
 
+            currentColor = color;
             edgeBorder.BorderBrush = StyleKit.BrushOf(color);
             edgeBorder.Effect = StyleKit.Glow(color, .5, 34);
             edgeBorder.BeginAnimation(UIElement.OpacityProperty, null);
@@ -468,6 +559,11 @@ namespace DshCuOverlay
             }
 
             edgeBorder.Visibility = Visibility.Visible;
+            if (!animate)
+            {
+                edgeBorder.Opacity = .78;
+                return;
+            }
 
             var animation = new DoubleAnimation
             {
@@ -480,7 +576,46 @@ namespace DshCuOverlay
             edgeBorder.BeginAnimation(UIElement.OpacityProperty, animation);
         }
 
-        private void ShowTarget(double[] target, string detail)
+        private void ShowWindowHull(OverlayMessage message)
+        {
+            string phase = message.phase ?? "";
+            bool show = message.windowRect != null && message.windowRect.Length >= 4
+                && (phase == "acting" || phase == "thinking" || phase == "waiting" || phase == "error");
+            if (!show)
+            {
+                windowBox.Visibility = Visibility.Collapsed;
+                return;
+            }
+            Point topLeft = layer.PointFromScreen(new Point(message.windowRect[0], message.windowRect[1]));
+            Point bottomRight = layer.PointFromScreen(new Point(message.windowRect[0] + message.windowRect[2], message.windowRect[1] + message.windowRect[3]));
+            double x = Math.Min(topLeft.X, bottomRight.X);
+            double y = Math.Min(topLeft.Y, bottomRight.Y);
+            windowBox.Width = Math.Abs(bottomRight.X - topLeft.X);
+            windowBox.Height = Math.Abs(bottomRight.Y - topLeft.Y);
+            Canvas.SetLeft(windowBox, x);
+            Canvas.SetTop(windowBox, y);
+            windowBox.Stroke = StyleKit.BrushOf(currentColor);
+            windowBox.Effect = StyleKit.Glow(currentColor, .35, 22);
+            windowBox.Visibility = Visibility.Visible;
+            windowBox.BeginAnimation(UIElement.OpacityProperty, null);
+            if (animations)
+            {
+                windowBox.Opacity = .7;
+                windowBox.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation
+                {
+                    From = 0,
+                    To = .75,
+                    Duration = TimeSpan.FromMilliseconds(260),
+                    FillBehavior = FillBehavior.HoldEnd,
+                });
+            }
+            else
+            {
+                windowBox.Opacity = .7;
+            }
+        }
+
+        private void ShowTarget(double[] target, string detail, bool animate)
         {
             Point topLeft = layer.PointFromScreen(new Point(target[0], target[1]));
             Point bottomRight = layer.PointFromScreen(new Point(target[0] + target[2], target[1] + target[3]));
@@ -493,7 +628,10 @@ namespace DshCuOverlay
             targetBox.Height = height;
             Canvas.SetLeft(targetBox, x);
             Canvas.SetTop(targetBox, y);
+            targetBox.Stroke = StyleKit.BrushOf(currentColor);
+            targetBox.Effect = StyleKit.Glow(currentColor, .5, 18);
             targetBox.Visibility = Visibility.Visible;
+            targetBox.BeginAnimation(UIElement.OpacityProperty, null);
 
             targetText.Text = string.IsNullOrEmpty(detail) ? "点击" : detail;
             targetLabel.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -501,15 +639,86 @@ namespace DshCuOverlay
             Canvas.SetTop(targetLabel, y + height + 8);
             targetLabel.Visibility = Visibility.Visible;
 
-            var pulse = new DoubleAnimation
+            if (animate)
             {
-                From = .7,
-                To = 1,
-                Duration = TimeSpan.FromSeconds(1.1),
-                AutoReverse = true,
-                RepeatBehavior = RepeatBehavior.Forever,
-            };
-            targetBox.BeginAnimation(UIElement.OpacityProperty, pulse);
+                var pulse = new DoubleAnimation
+                {
+                    From = .7,
+                    To = 1,
+                    Duration = TimeSpan.FromSeconds(1.1),
+                    AutoReverse = true,
+                    RepeatBehavior = RepeatBehavior.Forever,
+                };
+                targetBox.BeginAnimation(UIElement.OpacityProperty, pulse);
+            }
+            else
+            {
+                targetBox.Opacity = .9;
+            }
+        }
+
+        private Point CenterLocal(double[] rect)
+        {
+            return layer.PointFromScreen(new Point(rect[0] + rect[2] / 2.0, rect[1] + rect[3] / 2.0));
+        }
+
+        private void ShowVirtualPointer(double[] target)
+        {
+            Point local = CenterLocal(target);
+            Point from = lastVirtualPoint ?? new Point(local.X - 80, local.Y + 48);
+            Native.POINT point;
+            if (Native.GetCursorPos(out point))
+            {
+                try { from = layer.PointFromScreen(new Point(point.X, point.Y)); }
+                catch { }
+            }
+            lastVirtualPoint = local;
+            virtualPointer.Visibility = Visibility.Visible;
+            Canvas.SetLeft(virtualPointer, from.X - 16);
+            Canvas.SetTop(virtualPointer, from.Y - 16);
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var duration = TimeSpan.FromMilliseconds(200);
+            virtualPointer.BeginAnimation(Canvas.LeftProperty, new DoubleAnimation(from.X - 16, local.X - 16, duration) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd });
+            virtualPointer.BeginAnimation(Canvas.TopProperty, new DoubleAnimation(from.Y - 16, local.Y - 16, duration) { EasingFunction = ease, FillBehavior = FillBehavior.HoldEnd });
+            virtualTimer.Stop();
+            virtualTimer.Start();
+        }
+
+        private void ShowRipple(double[] target)
+        {
+            Point center = CenterLocal(target);
+            ripple.Stroke = StyleKit.BrushOf(currentColor);
+            ripple.Visibility = Visibility.Visible;
+            Canvas.SetLeft(ripple, center.X - 32);
+            Canvas.SetTop(ripple, center.Y - 32);
+            var scale = new ScaleTransform(1.5, 1.5);
+            ripple.RenderTransform = scale;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            var grow = new DoubleAnimation(0.2, 1.5, TimeSpan.FromMilliseconds(380)) { EasingFunction = ease, FillBehavior = FillBehavior.Stop };
+            scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+            scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow.Clone());
+            ripple.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.75, 0, TimeSpan.FromMilliseconds(420)) { FillBehavior = FillBehavior.HoldEnd });
+            rippleTimer.Stop();
+            rippleTimer.Start();
+        }
+
+        private void ShowDragLine(double[] target, double[] end)
+        {
+            Point from = CenterLocal(target);
+            Point to = layer.PointFromScreen(new Point(end[0], end[1]));
+            dragLine.Stroke = StyleKit.BrushOf(currentColor);
+            dragLine.X1 = from.X;
+            dragLine.Y1 = from.Y;
+            dragLine.X2 = to.X;
+            dragLine.Y2 = to.Y;
+            dragLine.Visibility = Visibility.Visible;
+            dragLine.BeginAnimation(UIElement.OpacityProperty, null);
+            dragLine.Opacity = .9;
+            if (animations)
+            {
+                dragLine.Opacity = 0;
+                dragLine.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, .9, TimeSpan.FromMilliseconds(180)) { FillBehavior = FillBehavior.HoldEnd });
+            }
         }
 
         private void SetCursor(bool visible)

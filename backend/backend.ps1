@@ -20,7 +20,7 @@ $ErrorActionPreference = 'Stop'
 try { [Console]::InputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false } catch { }
 try { [Console]::OutputEncoding = New-Object System.Text.UTF8Encoding -ArgumentList $false } catch { }
 $script:Root = Split-Path -Parent $PSCommandPath
-$script:Version = '0.1.0'
+$script:Version = '0.2.0'
 $script:HelperMode = 'none'
 $script:AddTypeError = ''
 $script:Csc = ''
@@ -214,6 +214,7 @@ function Get-WindowList {
                 ownerHwnd   = [long]$record.Owner
                 isDialog    = ([long]$record.Owner -ne 0 -or [string]$record.ClassName -eq '#32770')
                 className   = [string]$record.ClassName
+                processName = [string]$record.ProcessName
                 bounds      = @([int]$record.X, [int]$record.Y, [int]$record.W, [int]$record.H)
                 minimized   = [bool]$record.Minimized
                 foreground  = ([long]$record.Handle -eq $fg)
@@ -234,6 +235,7 @@ function Get-WindowInfo {
         ownerHwnd   = [long]$record.Owner
         isDialog    = ([long]$record.Owner -ne 0 -or [string]$record.ClassName -eq '#32770')
         className   = [string]$record.ClassName
+        processName = [string]$record.ProcessName
         bounds      = @([int]$record.X, [int]$record.Y, [int]$record.W, [int]$record.H)
         minimized   = [bool]$record.Minimized
         foreground  = [bool]$record.Foreground

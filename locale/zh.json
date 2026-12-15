@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "电脑操作（Windows）",
-    "description": "把 Windows 桌面读成带编号的 UIA 树，按元素编号点击或输入，并用 state_id 校验每一步；动作后返回新树与差分。元素点击优先走 UIA/MSAA 后台动作；旧观察或新弹窗会在注入前被拒绝。需要 Windows 10/11；截图保存为文件；危险动作与人机验证仍需人工确认。",
+    "description": "把 Windows 桌面读成带编号的 UIA 树，按元素编号点击或输入，并用 state_id 校验每一步；动作后返回新树与差分。对话里显示紧凑操作行和内联截图，桌面上有目标框、虚拟指针与点击涟漪叠加层。需要 Windows 10/11 与 DSH 0.3.0-rc.2+。",
     "detail": "docs/DETAIL.zh.md"
   }
 }

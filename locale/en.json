@@ -1,7 +1,7 @@
 {
   "meta": {
     "title": "Computer use (Windows)",
-    "description": "Observe the Windows desktop as a numbered UIA tree, click or type by element with a state_id, and get a fresh tree plus diff after every action. Element clicks use UIA/MSAA background actions when available; stale observations and new dialogs are rejected before any input is injected. Requires Windows 10/11. Screenshots are saved to a file. Destructive actions and CAPTCHA still need human confirmation.",
+    "description": "Observe the Windows desktop as a numbered UIA tree, click or type by element with a state_id, and get a fresh tree plus diff after every action. Chat shows compact operation rows with inline screenshots, and the desktop overlay marks the target window, glides a virtual pointer, and draws click ripples. Requires Windows 10/11 and DSH 0.3.0-rc.2+.",
     "detail": "docs/DETAIL.md"
   }
 }

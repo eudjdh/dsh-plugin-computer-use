@@ -89,6 +89,18 @@ function describe(action, args, state) {
       return node ? `填写「${nodeLabel(node)}」` : '填写输入框'
     case 'scroll':
       return `滚动${args.direction === 'down' ? '向下' : args.direction === 'up' ? '向上' : args.direction === 'left' ? '向左' : '向右'}`
+    case 'drag':
+      return node && args.x === undefined
+        ? `拖动「${nodeLabel(node)}」`
+        : `拖动 (${Math.round(Number(args.x))}, ${Math.round(Number(args.y))})`
+    case 'wait':
+      return `等待 ${Math.round(Number(args.duration_ms ?? 0))} ms`
+    case 'zoom':
+      return '放大查看'
+    case 'perform_action':
+      return `执行 ${String(args.pattern ?? '操作')}`
+    case 'launch':
+      return `启动 ${truncate(args.app, 28)}`
     default:
       return action
   }
@@ -103,16 +115,32 @@ function describe(action, args, state) {
 function targetOf(action, args, state) {
   const node = nodeFor(state, args)
   if (node && Array.isArray(node.bbox) && node.bbox.length === 4) {
-    if (['click', 'double_click', 'right_click', 'type', 'set_value', 'scroll', 'move'].includes(action) && args.x === undefined) {
+    if (['click', 'double_click', 'right_click', 'type', 'set_value', 'scroll', 'move', 'drag'].includes(action) && args.x === undefined) {
       return [node.bbox[0], node.bbox[1], node.bbox[2], node.bbox[3]]
     }
   }
-  if (['click', 'double_click', 'right_click', 'scroll'].includes(action) && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
-    const x = Math.round(Number(args.x))
-    const y = Math.round(Number(args.y))
+  if (['click', 'double_click', 'right_click', 'scroll', 'move', 'drag'].includes(action) && Number.isFinite(Number(args.x)) && Number.isFinite(Number(args.y))) {
+    const bounds = state?.current?.window?.bounds
+    const origin = Array.isArray(bounds) && bounds.length >= 2 ? bounds : [0, 0]
+    const x = Math.round(origin[0] + Number(args.x))
+    const y = Math.round(origin[1] + Number(args.y))
     return [x - 24, y - 24, 48, 48]
   }
   return null
+}
+
+/** Screen-space window rectangle, when a window has been observed. */
+function windowRectOf(state) {
+  const bounds = state?.current?.window?.bounds
+  return Array.isArray(bounds) && bounds.length >= 4 ? bounds.slice(0, 4) : null
+}
+
+/** Screen-space drag destination from window-relative to_x/to_y. */
+function dragEndOf(args, state) {
+  if (!Number.isFinite(Number(args?.to_x)) || !Number.isFinite(Number(args?.to_y))) return null
+  const bounds = state?.current?.window?.bounds
+  if (!Array.isArray(bounds) || bounds.length < 2) return null
+  return [Math.round(bounds[0] + Number(args.to_x)), Math.round(bounds[1] + Number(args.to_y))]
 }
 
 /** One instance per ComputerUseService. */
@@ -125,9 +153,14 @@ export class OverlayStatus {
     this.backend = backend
     this.logger = logger ?? (() => {})
     this.taskbarPid = options.taskbarPid ?? process.pid
-    this.receiptSeconds = options.receiptSeconds ?? 6
-    this.taskbarBadge = options.taskbarBadge !== false
-    this.trayFallback = options.trayFallback !== false
+    const read = (value, fallback) => (typeof value === 'function' ? value() : value) ?? fallback
+    this.readReceiptSeconds = () => {
+      const value = Number(read(options.receiptSeconds, 6))
+      return Number.isFinite(value) ? Math.min(120, Math.max(0, Math.trunc(value))) : 6
+    }
+    this.readTaskbarBadge = () => read(options.taskbarBadge, true) !== false
+    this.readTrayFallback = () => read(options.trayFallback, true) !== false
+    this.readAnimations = () => read(options.animations, true) !== false
     this.active = false
     this.awaitingApproval = false
     this.turnStart = 0
@@ -141,9 +174,10 @@ export class OverlayStatus {
       await this.backend.request('overlay', {
         ...status,
         taskbarPid: this.taskbarPid,
-        receiptSeconds: this.receiptSeconds,
-        taskbarBadge: this.taskbarBadge,
-        trayFallback: this.trayFallback,
+        receiptSeconds: this.readReceiptSeconds(),
+        taskbarBadge: this.readTaskbarBadge(),
+        trayFallback: this.readTrayFallback(),
+        animations: this.readAnimations(),
       })
     } catch (error) {
       this.logger(`overlay: ${error instanceof Error ? error.message : String(error)}`)
@@ -175,6 +209,10 @@ export class OverlayStatus {
       canStop: true,
       target: targetOf(action, args, state),
       cursor: true,
+      toolAction: action,
+      windowRect: windowRectOf(state),
+      windowTitle: state?.current?.window?.title ?? '',
+      dragEnd: action === 'drag' ? dragEndOf(args, state) : null,
       steps: this.steps.slice(),
       stepCount: this.steps.length,
       durationMs: elapsed,
@@ -204,6 +242,8 @@ export class OverlayStatus {
       canStop: true,
       target: null,
       cursor: true,
+      windowRect: windowRectOf(state),
+      windowTitle: state?.current?.window?.title ?? '',
       steps: this.steps.slice(),
       stepCount: this.steps.length,
       durationMs: elapsed,
@@ -232,6 +272,8 @@ export class OverlayStatus {
       canStop: false,
       target: null,
       cursor: false,
+      windowRect: windowRectOf(state),
+      windowTitle: state?.current?.window?.title ?? '',
       steps: this.steps.slice(),
       stepCount: this.steps.length,
       durationMs: this.turnStart ? Date.now() - this.turnStart : 0,

@@ -5,9 +5,11 @@
 本插件**仅支持 Windows 10 / 11**。Linux（GNOME/Wayland）部分只完成了调研与实测，
 **尚未实现**，结论保留在 [docs/PLAN.md](docs/PLAN.md) 里。
 
-> 状态：**v0.1.0** —— `computer` 工具 + 常驻 pwsh 后端 + 状态纪元 + 技能，
-> 已在真实桌面验证（MSAA 后台点击、中文/emoji、`STALE_STATE`、`NEW_WINDOW`）。
-> 实时面板与审批 UI 尚未做，见 [CHANGELOG](CHANGELOG.md) 的 Known limitations。
+> 状态：**v0.2.0** —— `computer` 工具 + 常驻 pwsh 后端 + 状态纪元 + 技能，
+> 对话内紧凑操作行（含内联截图）、桌面叠加层（窗口框 + 虚拟指针 + 点击涟漪）、
+> 会话面板实时预览与活动条目、右下角悬浮预览、按应用权限页与配置表单。
+> 已在真实桌面验证（MSAA 后台点击、中文/emoji、`STALE_STATE`、`NEW_WINDOW`、`APP_DENIED`）。
+> 兼容 DSH `^0.3.0-rc.2`。
 
 ## 安装
 
@@ -27,7 +29,7 @@ dsh plugin --profile <profile> add https://github.com/eudjdh/dsh-plugin-computer
 |---|---|---|
 | **点不准** | Wayland 下 `xdotool` 失效；坐标要跨多层坐标系 | 无障碍树 + 元素编号（坐标只做兜底） |
 | **脚本跑废**<br>（截图后一次答完，中途弹窗/验证码就全错） | 接口形状鼓励批处理，且坐标点偏是**静默**的 | **状态纪元**：界面一变就拒绝执行并报"第 N 步中止" |
-| **看不见过程** | 桌面只在 VMware 控制台，DSH 在浏览器 | 同源实时画面 + 动作叠加层 + 时间线（v0.1 未实现） |
+| **看不见过程** | 桌面只在 VMware 控制台，DSH 在浏览器 | 对话内逐步操作行 + 内联截图；桌面叠加层显示窗口/目标高亮、虚拟指针与点击涟漪；会话面板与右下角实时预览 |
 
 ## 关键发现
 
@@ -53,7 +55,7 @@ dsh plugin --profile <profile> add https://github.com/eudjdh/dsh-plugin-computer
 
 | 路径 | 内容 |
 |---|---|
-| `index.js` / `cordis.patch.yml` | DSH Host 插件入口：注册 `computer` 工具与 `computer-use-windows` 技能 |
+| `index.js` / `client.js` / `cordis.patch.yml` | DSH Host 插件入口与 Web 工具行：注册 `computer` 工具、`computer-use-windows` 技能和对话操作行 |
 | `src/` | 内核：状态纪元、编号树/差分、工具 schema、常驻后端客户端 |
 | `backend/` | `backend.ps1`（JSON-Line 协议）+ `helper.cs`（DPI/UIA/MSAA/截图/注入） |
 | `skill/` | `SKILL.md`：作业纪律（已注册为技能） |
@@ -83,16 +85,43 @@ windows                           # 列出窗口，选一个
 observe({ window: 123 })          # 拿 state_id 与 [N] 编号树
 click({ element: 12, state_id: 1 })  # 按编号点击
 type({ text: "中文 ✓", state_id: 2 })
+screenshot({ element: 12 })       # 裁到该元素并内联返回图片（默认）
 ```
 
 动作后返回新的树与差分。旧 `state_id` 会触发 `STALE_STATE`，出现新窗口会触发
 `NEW_WINDOW`。动作关闭目标窗口时，回执会报告输入是否已送达，请重新 `observe`。
 
-执行或分析时可以移动鼠标旁观。按下鼠标按钮、滚动滚轮、按下键盘或点浮层「停止」会暂停电脑操作。
+电脑操作**执行期间**可以移动鼠标旁观。执行期间按下鼠标按钮、滚动滚轮、按下键盘或点浮层「停止」会暂停电脑操作；
+等待你确认或模型分析时不会，所以在审批卡片上点击不会中断当前动作。
 在当前会话发送新消息可以恢复，继续操作前需要重新 `observe`。
 
-危险动作通过 DSH approval 管线请求用户确认。实时画面面板仍未实现，截图可以按路径或可选
-的内联图片结果查看。
+危险动作通过 DSH approval 管线请求用户确认。截图默认内联显示（`inlineScreenshots: false` 可回到只给路径）；
+桌面叠加层的窗口框、虚拟指针与点击涟漪可用 `animations: false` 关闭动画。
+
+### 配置（profile 的 `cordis.patch.yml`，`include:computer-use-windows` 下）
+
+| 字段 | 默认 | 说明 |
+|---|---|---|
+| `inlineScreenshots` | `true` | 截图作为图片块内联返回 |
+| `animations` | `true` | 桌面叠加层动画 |
+| `restoreForeground` | `true` | `type` 后尝试恢复原前台窗口 |
+| `receiptSeconds` | `6` | 完成回执保留秒数 |
+| `taskbarBadge` | `true` | 任务栏徽标 |
+| `trayFallback` | `true` | 托盘回退 |
+
+这些字段也以配置表单出现在 **Plugins → 电脑操作（Windows）** 页面，修改后即时生效。
+配置页下方还有**应用权限**列表（按进程名，如 `chrome`、`code`）：`询问` / `允许` / `拒绝`。
+`允许` 跳过该应用内普通动作的审批，`拒绝` 会隐藏该应用的窗口并阻止观察、截图和输入（`APP_DENIED`）。
+权限保存在 `$DSH_HOME/storages/computer-use-windows/app-permissions.json`。
+
+### 实时预览与活动
+
+- 打开会话面板（会话标题栏第一个按钮）后，若本会话观察过窗口，会出现「电脑操作预览」分栏：
+  约 1.5 秒刷新窗口画面、标题与最近动作；同时有一条「电脑操作」活动条目显示当前窗口和状态。
+- DSH 窗口右下角还有 280px 的悬浮预览（仅电脑操作近期活跃时出现，约 1 分钟无操作后隐藏）。
+- 只在预览打开时截图，不进入模型上下文；服务地址用会话 id 作为凭证：
+  `/dsh-computer-use/preview/<id>`、`/dsh-computer-use/status/<id>`，以及全局的
+  `/dsh-computer-use/live` 与 `/dsh-computer-use/live/preview`。
 
 ## 实测环境
 
@@ -113,6 +142,8 @@ Ubuntu 22.04.5 · GNOME 42.9 · Wayland · Virtual-1 1276x796 @ scale 1.0
 npm test        # 内核单测（跨平台）
 npm run test:e2e  # 后端/服务 E2E，需 Windows
 ```
+
+本地以 `link:` 安装时，新增依赖不会自动装进插件目录；首次更新后在该目录执行一次 `pnpm install`（`node_modules` 不入库）。
 
 ## 许可证
 

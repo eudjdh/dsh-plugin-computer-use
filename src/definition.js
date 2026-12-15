@@ -42,7 +42,7 @@ export const PARAMETERS_SCHEMA = {
     },
     window: { type: 'integer', description: 'Window hwnd from windows/observe. Omit to use the last observed window, else the foreground window.' },
     state_id: { type: 'integer', description: 'Required for click, double_click, right_click, type, key, set_value, scroll, move, drag, and perform_action.' },
-    element: { type: 'integer', description: 'Element number from the latest observation (1-based). Mutually exclusive with x/y.' },
+    element: { type: 'integer', description: 'Element number from the latest observation (1-based). For screenshot, crop to this element (region wins when both are given). Mutually exclusive with x/y.' },
     element_id: { type: 'string', description: 'Optional stable element identity returned by observe. The backend verifies it when present.' },
     x: { type: 'number', description: 'Window-relative X in physical pixels. Mutually exclusive with element.' },
     y: { type: 'number', description: 'Window-relative Y in physical pixels. Mutually exclusive with element.' },
@@ -109,6 +109,76 @@ export function renderResult(_args, value) {
   return blocks
 }
 
+/** Compact one-line action label for the Web tool row and UI cards. */
+export function actionLabel(action, args) {
+  const value = args && typeof args === 'object' ? args : {}
+  const clip = (text, max) => {
+    const flat = String(text ?? '').replace(/\s+/g, ' ').trim()
+    return flat.length > max ? `${flat.slice(0, max - 1)}…` : flat
+  }
+  const num = (number) => (Number.isFinite(Number(number)) ? Math.round(Number(number)) : '?')
+  switch (action) {
+    case 'observe': return '观察窗口'
+    case 'windows': return '列出窗口'
+    case 'activate': return '激活窗口'
+    case 'screenshot': return '截图'
+    case 'zoom': return '放大查看'
+    case 'diagnose': return '诊断环境'
+    case 'wait': return `等待 ${num(value.duration_ms)} ms`
+    case 'launch': return `启动 ${clip(value.app, 36) || '应用程序'}`
+    case 'click': return Number.isInteger(value.element) ? `点击元素 #${value.element}` : `点击 (${num(value.x)}, ${num(value.y)})`
+    case 'double_click': return Number.isInteger(value.element) ? `双击元素 #${value.element}` : `双击 (${num(value.x)}, ${num(value.y)})`
+    case 'right_click': return Number.isInteger(value.element) ? `右键元素 #${value.element}` : `右键 (${num(value.x)}, ${num(value.y)})`
+    case 'move': return Number.isInteger(value.element) ? `移动鼠标到元素 #${value.element}` : `移动鼠标 (${num(value.x)}, ${num(value.y)})`
+    case 'drag': return Number.isInteger(value.element) ? `拖动元素 #${value.element}` : `拖动 (${num(value.x)}, ${num(value.y)})`
+    case 'type': return `输入「${clip(value.text, 22)}」`
+    case 'key': return `按键 ${Array.isArray(value.keys) ? value.keys.join('+') : ''}`.trim()
+    case 'set_value': return Number.isInteger(value.element) ? `填写元素 #${value.element}` : '填写输入框'
+    case 'scroll': {
+      const direction = { up: '向上', down: '向下', left: '向左', right: '向右' }[value.direction] ?? ''
+      return `滚动${direction}`
+    }
+    case 'perform_action': return Number.isInteger(value.element)
+      ? `执行 ${String(value.pattern ?? '操作')} · 元素 #${value.element}`
+      : `执行 ${String(value.pattern ?? '操作')}`
+    default: return typeof action === 'string' && action ? action : '电脑操作'
+  }
+}
+
+/**
+ * Replay-safe presentation metadata persisted with each tool result.
+ * The Web tool row reads it instead of re-parsing the model-facing text.
+ */
+export function presentationMeta(args, value) {
+  const action = typeof args?.action === 'string' ? args.action : ''
+  const meta = { action, title: actionLabel(action, args), ok: value?.ok === true }
+  const add = (key, item) => { if (item !== undefined && item !== null) meta[key] = item }
+  add('code', typeof value?.code === 'string' ? value.code : undefined)
+  add('via', typeof value?.via === 'string' ? value.via : undefined)
+  add('changed', typeof value?.changed === 'boolean' ? value.changed : undefined)
+  add('dispatched', typeof value?.dispatched === 'boolean' ? value.dispatched : undefined)
+  add('stateId', Number.isInteger(value?.state_id) ? value.state_id : undefined)
+  add('window', Number.isInteger(value?.window) ? value.window : undefined)
+  add('count', Number.isInteger(value?.count) ? value.count : undefined)
+  if (value?.image && typeof value.image === 'object' && typeof value.image.attachmentId === 'string') {
+    const { attachmentId, mediaType, bytes, width, height } = value.image
+    meta.image = { attachmentId, mediaType, bytes, width, height }
+  }
+  return meta
+}
+
+/** Provider-neutral pending-card intent for non-Web UIs; the Web client uses its keyed tool view. */
+export function presentCall(args) {
+  const action = typeof args?.action === 'string' ? args.action : ''
+  const read = ['observe', 'windows', 'screenshot', 'zoom', 'diagnose'].includes(action)
+  return { card: 'generic', title: actionLabel(action, args), kind: read ? 'read' : 'other' }
+}
+
+/** Provider-neutral completed-card intent; content stays the rendered result blocks. */
+export function presentResult(args, result) {
+  return { card: 'generic', title: actionLabel(args?.action, args), content: result?.content }
+}
+
 /**
  * The registry-facing definition. DSH's `defineTool` helper is not importable
  * from a linked local bundle, so this is the same shape built directly; argument
@@ -118,7 +188,9 @@ export const TOOL_DEFINITION = {
   name: TOOL_NAME,
   description: TOOL_DESCRIPTION,
   parameters: PARAMETERS_SCHEMA,
-  output: { schema: OUTPUT_SCHEMA, render: renderResult },
+  output: { schema: OUTPUT_SCHEMA, render: renderResult, presentationMeta },
+  presentCall,
+  presentResult,
   timeoutMs: 120_000,
 }
 

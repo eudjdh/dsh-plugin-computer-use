@@ -53,7 +53,7 @@
 
 ## 8. 视觉是辅助
 
-- `observe` 的树是主路径；`screenshot` 保存一张 PNG 路径给用户看，不替代树。
+- `observe` 的树是主路径；`screenshot` 会把截图内联给用户看，不替代树。`screenshot` 可带 `element` 只截目标元素（`region` 优先）。
 - 树被截断（`truncated=true`）时，用 `max_nodes`/`max_depth` 重新观察目标区域，或让用户缩小窗口。
 
 ## 9. 结束要诚实

@@ -1,4 +1,4 @@
-﻿# Windows 端实现（v0.1）
+# Windows 端实现（v0.1）
 
 > 2026-12-03 完成，已安装到当前 `desktop` profile：插件行 `include:computer-use-windows`（active），工具名 `computer`，技能 `computer-use-windows`。
 
@@ -213,3 +213,33 @@ stdout 每行一个 JSON；请求 `{id, method, params}`，响应 `{id, ok, resu
 - 现象：DSH 页面底部“深度求索中，用时 N 秒”和“N tok/s”每秒变化，树哈希把它们算进去，导致 observe 后一操作就 `STALE_STATE`（点击“1 个后台任务”复现）。
 - 修复：树哈希归一化补充 `秒`/`秒钟` 与 `N tok/s`（`Get-Snapshot` 和 `Get-MsaaSnapshot` 两处）。
 - 验证：observe → 等 4 秒 → 用同一 state_id 点击“1 个后台任务”成功（`via=uia_expand`，无 STALE_STATE）。
+## v0.2.0 呈现层（2026-12-15）
+
+- Web 客户端新增 `client.js`：通过 keyed slot `tool.call.toolview`（key `computer`）渲染紧凑操作行，读取 `output.presentationMeta`，支持展开结果文本与内联截图。
+- `screenshot(element=N)`：按最新观察里元素的 bbox（加 12px 边距、限制在窗口内）生成 `region`；截图结果默认经 `attachments.saveImage` 内联为图片块（`inlineScreenshots: false` 关闭）。
+- 桌面叠加层：`OverlayMessage` 新增 `windowRect`、`dragEnd`、`windowTitle`、`toolAction`、`animations`；`EdgeWindow` 增加窗口边框、虚拟指针滑行、点击涟漪与拖拽虚线，`animations: false` 时使用静态高亮。
+- 验证：单元测试 22/22（core 8 + lifecycle 9 + presentation 5）、backend-e2e、service-e2e、backend.ps1 解析全部通过；client 模块在运行中的 Web 页面注册为 `tool.call.toolview` 的 `computer` 占用者。
+- 尚未做：DSH 内独立实时预览面板、每会话应用活动分栏、按应用授权页面、插件配置表单 UI（配置仍写 `cordis.patch.yml`）。
+## v0.2.0 续：配置表单与实时预览（2026-12-15）
+
+- `index.js` 导出 volatile `Config`（`@deepseek-ai/schemastery` 依赖）：inlineScreenshots、animations、restoreForeground、receiptSeconds、taskbarBadge、trayFallback；`OverlayStatus`/`ComputerUseService` 改为在每次使用时读取配置，支持即时修改。
+- Host 注册匿名只读路由 `/dsh-computer-use/preview/<sessionId>`、`/dsh-computer-use/status/<sessionId>`；`ComputerUseService.preview/previewStatus` 按会话记录观察到的窗口，按需以 0.5 比例截图并缓存 1 秒。
+- `client.js` 注册会话面板分栏 `computer-use-preview`（order 410）：面板打开时每 1.5 秒拉取状态与 PNG；显示窗口标题、最近动作、缩略图。
+- 审批文案增加 `why` 说明（中英）。
+- 验证：客户端槽位 `conversation.session.panel.section` 出现 active 的 `computer-use-preview`；`Config.listConfigs` 返回 `status: schema`；当前会话的 preview/status 路由均返回 200（PNG ~86 KB，JSON 含 title/action）；单元测试 22/22 通过。
+## v0.2.0 修正：审批点击不再中断当前动作（2026-12-15）
+
+- 现象：在 agent 思考期间点 DSH 审批卡片，当前工具调用会报 `tool call aborted`。
+- 根因：`overlay.exe` 的 `UserHook` 在 `acting` 与 `thinking` 两个阶段都启用；思考期间任何物理鼠标/键盘输入都会触发 `user takeover → stop → agent.cancel()`，把审批点击当成用户接管。
+- 修复：`OverlayController.Apply` 只在 `acting` 阶段启用 `UserHook`（等待确认、思考、完成、暂停都不启用），因此点击审批不会取消当前轮次；执行期间的用户接管保持原样。
+- 同时新增 Plugins 页配置页：`client.js` 注册 `plugins.row.config`（key `dsh-computer-use-windows#computer-use-windows`），通过 `ConfigPageForm` 读写 volatile Config；验证：完整单元测试 22/22、backend-e2e、service-e2e 均在 High 完整性下通过；新 overlay 进程（新构建哈希）已加载。
+## v0.2.0 续：应用权限、活动条目与悬浮预览（2026-12-15）
+
+- 后端 `WindowRecord.ProcessName`（helper.cs 通过 `Process.GetProcessById` 获取）+ `Get-WindowInfo`/`Get-WindowList` 返回 `processName`；`windows` 结果可用于按应用区分窗口。
+- 新增 `src/permissions.js`：权限存 `$DSH_HOME/storages/computer-use-windows/app-permissions.json`（只写非 ask 项）。`allow` 跳过动作级审批，`deny` 隐藏窗口并让 observe/screenshot/input 返回 `APP_DENIED`。
+- 配置页新增应用权限下拉（询问/允许/拒绝），路由：`GET /dsh-computer-use/apps`、`POST /dsh-computer-use/apps/permission`。
+- 客户端注册：
+  - `shell.overlay` id `computer-use-live`（右下角 280px 浮窗，1.5s 轮询 `/dsh-computer-use/live` + `/live/preview`，闲置约 60s 隐藏）。
+  - `sessionPanelActivities` id `computer-use-windows`（order 420，2s 轮询 status，展示当前窗口与最近动作）。
+- 验证：单元测试 23/23（含新增 `permissions.test.js`）、backend-e2e、service-e2e 全部通过；`/apps` 返回 9 个进程、set/reset 权限持久化成功、`APP_DENIED` 实际拦截 observe；`/live` 与 `/live/preview` 返回 200；slot 占用者 `shell.overlay`/`plugins.row.config`/`tool.call.toolview`/`conversation.session.panel.section` 均 active；客户端注册的 activity 快照与配置页渲染经 fake-React sanity 验证。
+- 已知限制：权限按进程名而非逐窗口；预览约 1.5s 轮询且依赖同源 HTTP（Electron file:// 场景未验证）；匿名只读路由以随机 session id 或全局面板为能力边界，适合本机单用户桌面。

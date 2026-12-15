@@ -1,34 +1,64 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="640" height="300" viewBox="0 0 640 300" role="img" aria-label="A Windows window with numbered accessibility element badges and a pointer">
+<svg xmlns="http://www.w3.org/2000/svg" width="960" height="420" viewBox="0 0 960 420" role="img" aria-label="A chat operation row with an inline screenshot next to the desktop overlay highlighting the target window with a virtual pointer and click ripple">
   <defs>
-    <linearGradient id="win" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#111827"/>
-      <stop offset="1" stop-color="#0b1220"/>
+    <linearGradient id="stage" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#0d1424"/>
+      <stop offset="1" stop-color="#090e18"/>
     </linearGradient>
-    <linearGradient id="bar" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0" stop-color="#1f2937"/>
-      <stop offset="1" stop-color="#172033"/>
+    <linearGradient id="win" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#141d31"/>
+      <stop offset="1" stop-color="#0e1626"/>
     </linearGradient>
   </defs>
-  <rect x="46" y="38" width="548" height="224" rx="16" fill="url(#win)" stroke="#24324d" stroke-width="2"/>
-  <rect x="46" y="38" width="548" height="40" rx="16" fill="url(#bar)"/>
-  <rect x="46" y="62" width="548" height="16" fill="url(#bar)"/>
-  <circle cx="72" cy="58" r="5" fill="#ef6b6b"/>
-  <circle cx="90" cy="58" r="5" fill="#f4c95d"/>
-  <circle cx="108" cy="58" r="5" fill="#63d29a"/>
-  <rect x="126" y="50" width="210" height="16" rx="8" fill="#2b3a55"/>
-  <rect x="80" y="100" width="330" height="30" rx="8" fill="#22304a"/>
-  <rect x="80" y="144" width="382" height="30" rx="8" fill="#22304a"/>
-  <rect x="80" y="188" width="252" height="30" rx="8" fill="#22304a"/>
-  <circle cx="72" cy="115" r="15" fill="#5b7cfa"/>
-  <circle cx="72" cy="159" r="15" fill="#5b7cfa"/>
-  <circle cx="72" cy="203" r="15" fill="#5b7cfa"/>
-  <path d="M69 108 L73 105 L73 122" fill="none" stroke="#f4f7ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M65 153 C65 147 79 146 79 152 C79 157 67 158 64 165 L80 165" fill="none" stroke="#f4f7ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M65 196 C66 190 79 190 78 197 C77 202 70 202 70 202 C70 202 79 202 79 208 C79 214 65 214 64 208" fill="none" stroke="#f4f7ff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/>
-  <rect x="80" y="232" width="180" height="12" rx="6" fill="#2b3a55"/>
-  <rect x="270" y="232" width="90" height="12" rx="6" fill="#2b3a55"/>
-  <path d="M470 176 L470 232 L486 218 L497 242 L508 236 L498 214 L518 213 Z" fill="#e8eefc" stroke="#0f172a" stroke-width="2.5" stroke-linejoin="round"/>
-  <circle cx="470" cy="176" r="6" fill="#5b7cfa" opacity="0.35"/>
-  <path d="M430 120 C456 106 500 108 524 128" fill="none" stroke="#5b7cfa" stroke-width="2" stroke-dasharray="6 8" opacity="0.55"/>
-  <circle cx="530" cy="132" r="4" fill="#5b7cfa"/>
+  <rect x="0" y="0" width="960" height="420" rx="24" fill="url(#stage)"/>
+
+  <!-- Chat tool row -->
+  <rect x="32" y="40" width="452" height="340" rx="16" fill="#101827" stroke="#22324d" stroke-width="2"/>
+  <path d="M62 72 l16 8 -7 2.2 -2.2 7 z" fill="none" stroke="#5b8cff" stroke-width="2" stroke-linejoin="round"/>
+  <text x="88" y="81" fill="#e8eefc" font-family="Segoe UI, Arial, sans-serif" font-size="16" font-weight="600">Click element #12</text>
+  <text x="250" y="81" fill="#93a4c3" font-family="Segoe UI, Arial, sans-serif" font-size="13">· applied</text>
+  <rect x="322" y="64" width="58" height="22" rx="11" fill="none" stroke="#2c3d5c"/>
+  <text x="331" y="79" fill="#b8c6e2" font-family="Segoe UI, Arial, sans-serif" font-size="11">MSAA</text>
+  <rect x="388" y="64" width="76" height="22" rx="11" fill="none" stroke="#2c3d5c"/>
+  <text x="397" y="79" fill="#b8c6e2" font-family="Segoe UI, Arial, sans-serif" font-size="11">state #5</text>
+  <circle cx="462" cy="75" r="4" fill="#3ddc97"/>
+
+  <!-- Inline screenshot thumbnail with target ripple -->
+  <rect x="56" y="102" width="404" height="176" rx="12" fill="#0a0f1a" stroke="#22324d"/>
+  <rect x="72" y="118" width="372" height="144" rx="10" fill="url(#win)" stroke="#24324d"/>
+  <circle cx="90" cy="134" r="4" fill="#ef6b6b"/>
+  <circle cx="104" cy="134" r="4" fill="#f4c95d"/>
+  <circle cx="118" cy="134" r="4" fill="#63d29a"/>
+  <rect x="136" y="128" width="150" height="12" rx="6" fill="#263652"/>
+  <rect x="96" y="162" width="180" height="22" rx="6" fill="#1c2942"/>
+  <rect x="96" y="194" width="236" height="22" rx="6" fill="#1c2942"/>
+  <rect x="96" y="232" width="146" height="30" rx="8" fill="#22304a" stroke="#5b8cff"/>
+  <text x="120" y="252" fill="#e8eefc" font-family="Segoe UI, Arial, sans-serif" font-size="12">Save</text>
+  <circle cx="169" cy="247" r="11" fill="none" stroke="#5b8cff" stroke-width="2" opacity="0.9"/>
+  <circle cx="169" cy="247" r="22" fill="none" stroke="#5b8cff" stroke-width="1.6" opacity="0.4"/>
+  <path d="M169 247 l4 4 11 20 4 -9 9 -4 z" fill="#e8eefc" stroke="#0f172a" stroke-width="1.6" stroke-linejoin="round"/>
+
+  <text x="60" y="304" fill="#93a4c3" font-family="Segoe UI, Arial, sans-serif" font-size="12">via msaa · changed · screenshot attached</text>
+  <rect x="60" y="320" width="228" height="10" rx="5" fill="#263652"/>
+  <rect x="60" y="340" width="164" height="10" rx="5" fill="#1d2b45"/>
+
+  <!-- Desktop overlay -->
+  <rect x="512" y="56" width="416" height="308" rx="16" fill="#101827" stroke="#22324d" stroke-width="2"/>
+  <rect x="536" y="84" width="368" height="220" rx="12" fill="#0b1322" stroke="#5b8cff" stroke-width="2"/>
+  <rect x="536" y="84" width="368" height="34" rx="12" fill="#172338"/>
+  <rect x="536" y="104" width="368" height="14" fill="#172338"/>
+  <circle cx="558" cy="101" r="4" fill="#ef6b6b"/>
+  <circle cx="572" cy="101" r="4" fill="#f4c95d"/>
+  <circle cx="586" cy="101" r="4" fill="#63d29a"/>
+  <rect x="604" y="95" width="160" height="12" rx="6" fill="#2a3b58"/>
+  <rect x="560" y="140" width="216" height="22" rx="6" fill="#1b2942"/>
+  <rect x="560" y="174" width="292" height="22" rx="6" fill="#1b2942"/>
+  <rect x="560" y="216" width="158" height="38" rx="10" fill="#22304a" stroke="#5b8cff" stroke-width="1.6"/>
+  <text x="590" y="241" fill="#e8eefc" font-family="Segoe UI, Arial, sans-serif" font-size="14">Save</text>
+  <circle cx="647" cy="235" r="13" fill="none" stroke="#5b8cff" stroke-width="2" opacity="0.95"/>
+  <circle cx="647" cy="235" r="26" fill="none" stroke="#5b8cff" stroke-width="1.6" opacity="0.4"/>
+  <path d="M647 235 l5 5 12 24 5 -10 10 -5 z" fill="#f4f7ff" stroke="#0f172a" stroke-width="1.8" stroke-linejoin="round"/>
+  <rect x="744" y="231" width="122" height="24" rx="12" fill="#0e1626" stroke="#2c3d5c"/>
+  <text x="756" y="247" fill="#b8c6e2" font-family="Segoe UI, Arial, sans-serif" font-size="11">1.6s · step 3</text>
+
+  <text x="536" y="332" fill="#93a4c3" font-family="Segoe UI, Arial, sans-serif" font-size="12">Desktop overlay · window frame · virtual pointer</text>
 </svg>

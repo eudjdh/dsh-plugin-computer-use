@@ -1,6 +1,6 @@
 {
   "name": "dsh-computer-use-windows",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "description": "Windows computer use for DSH: numbered UIA/MSAA observation, state-guarded input, and a resident PowerShell backend.",
   "keywords": [
@@ -30,10 +30,11 @@
   ],
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.1-rc.3 <0.3.0-0"
+    "dsh": "^0.3.0-rc.2"
   },
   "exports": {
     ".": "./index.js",
+    "./client": "./client.js",
     "./cordis.patch.yml": "./cordis.patch.yml",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg",
@@ -41,6 +42,7 @@
   },
   "files": [
     "index.js",
+    "client.js",
     "src",
     "backend",
     "skill",
@@ -54,12 +56,27 @@
     "LICENSE"
   ],
   "scripts": {
-    "test": "node --test test/core.test.js test/lifecycle.test.js",
+    "test": "node --test test/core.test.js test/lifecycle.test.js test/presentation.test.js test/permissions.test.js",
     "test:e2e": "node --test --test-concurrency=1 test/service-e2e.js test/backend-e2e.js"
+  },
+  "dependencies": {
+    "@deepseek-ai/schemastery": "^3.20.0"
   },
   "dsh": {
     "bundle": {
       "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-tool",
+        "@deepseek-ai/dsh-client-ui-session-panel",
+        "@deepseek-ai/dsh-client-ui-plugin-manager",
+        "@deepseek-ai/dsh-client-ui-layout"
+      ]
     }
   }
 }
