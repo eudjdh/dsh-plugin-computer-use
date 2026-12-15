@@ -213,17 +213,6 @@ export class ComputerUseService {
     return { ...info, hasPreview: true }
   }
 
-  /** Most recently operated session with a live preview, or null when stale. */
-  latestPreviewInfo() {
-    let best = null
-    for (const [sessionId, info] of this.previewInfo) {
-      if (!this.previewWindows.has(sessionId)) continue
-      if (!best || info.at > best.at) best = { ...info, sessionId }
-    }
-    if (!best || Date.now() - best.at > 10 * 60 * 1000) return null
-    return best
-  }
-
   #rememberApp(window) {
     const key = appKeyOf(window)
     if (!key) return

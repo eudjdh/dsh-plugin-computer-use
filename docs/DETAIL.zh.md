@@ -53,8 +53,6 @@ dsh plugin --profile <profile> add https://github.com/eudjdh/dsh-plugin-computer
 - **会话面板**：打开会话面板（会话标题栏的第一个按钮）后，如果本会话用 `computer` 观察过窗口，
   会出现「电脑操作预览」分栏，约 1.5 秒刷新窗口画面、窗口标题和最近动作；另有一条
   「电脑操作」活动条目显示当前窗口和状态。
-- **桌面浮窗预览**：同一时间在 DSH 窗口右下角显示一个 280px 的置顶缩略图（仅在有电脑操作时出现，
-  闲置约 1 分钟后隐藏），数据来自 `/dsh-computer-use/live` 与 `/dsh-computer-use/live/preview`。
 - 只有视图打开/激活时才截图，不进入模型上下文；预览地址以随机会话 id 作为访问凭证。
 
 ## 配置
@@ -93,8 +91,8 @@ dsh plugin --profile <profile> add https://github.com/eudjdh/dsh-plugin-computer
 ## 限制
 
 - 仅支持 Windows。`docs/PLAN.md` 里的 Linux/GNOME 设计只是调研，未实现。
-- 实时预览是会话面板里的轮询缩略图 + 右下角浮窗（约 1.5 秒刷新），不是内置 CUA
-  那种 GPU 共享纹理的 15fps 独立浮窗。
+- 实时预览是会话面板里的轮询缩略图（约 1.5 秒刷新），不是内置 CUA
+  那种 GPU 共享纹理的 15fps 独立浮窗；没有右下角悬浮预览。
 - 应用权限以进程名为键，不区分同一进程的不同窗口，也没有首次访问时的自动授权询问。
 - DSH 的低完整性 pwsh 沙箱会拦截真实输入；插件需在普通完整性下运行
   （`diagnose` 动作与 `diagnose.cmd` 会报告实际可用的能力）。

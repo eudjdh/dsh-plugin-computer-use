@@ -151,7 +151,7 @@ export function apply(ctx, config = {}) {
     }))
   })
 
-  // App permissions and the desktop-wide live preview for the floating overlay.
+  // App permissions managed from the Plugins configuration page.
   ctx.inject(['webServer'], (scope) => {
     const webServer = scope.get('webServer')
     if (!webServer || typeof webServer.register !== 'function') return
@@ -195,55 +195,6 @@ export function apply(ctx, config = {}) {
           return
         }
         json(res, 404, { ok: false, error: 'not found' })
-      },
-    }))
-    scope.effect(() => webServer.register({
-      kind: 'prefix',
-      path: '/dsh-computer-use/live',
-      auth: 'anonymous',
-      handler: async (req, res) => {
-        res.setHeader('Cache-Control', 'no-store')
-        res.setHeader('X-Content-Type-Options', 'nosniff')
-        if (req.method !== 'GET' && req.method !== 'HEAD') {
-          res.statusCode = 405
-          res.end('Method not allowed')
-          return
-        }
-        const url = new URL(req.url ?? '/', 'http://localhost')
-        const info = service.latestPreviewInfo()
-        if (!info) {
-          res.statusCode = 404
-          res.end('No live preview')
-          return
-        }
-        if (url.pathname === '/dsh-computer-use/live') {
-          res.statusCode = 200
-          res.setHeader('Content-Type', 'application/json; charset=utf-8')
-          res.end(JSON.stringify({
-            window: info.window,
-            title: info.title,
-            action: info.action,
-            at: info.at,
-            active: Date.now() - info.at < 20_000,
-          }))
-          return
-        }
-        if (url.pathname === '/dsh-computer-use/live/preview') {
-          const png = await service.preview(info.sessionId)
-          if (!png) {
-            res.statusCode = 404
-            res.end('No live preview')
-            return
-          }
-          res.statusCode = 200
-          res.setHeader('Content-Type', 'image/png')
-          res.setHeader('Content-Length', String(png.length))
-          if (req.method === 'HEAD') { res.end(); return }
-          res.end(png)
-          return
-        }
-        res.statusCode = 404
-        res.end('not found')
       },
     }))
   })

@@ -243,3 +243,8 @@ stdout 每行一个 JSON；请求 `{id, method, params}`，响应 `{id, ok, resu
   - `sessionPanelActivities` id `computer-use-windows`（order 420，2s 轮询 status，展示当前窗口与最近动作）。
 - 验证：单元测试 23/23（含新增 `permissions.test.js`）、backend-e2e、service-e2e 全部通过；`/apps` 返回 9 个进程、set/reset 权限持久化成功、`APP_DENIED` 实际拦截 observe；`/live` 与 `/live/preview` 返回 200；slot 占用者 `shell.overlay`/`plugins.row.config`/`tool.call.toolview`/`conversation.session.panel.section` 均 active；客户端注册的 activity 快照与配置页渲染经 fake-React sanity 验证。
 - 已知限制：权限按进程名而非逐窗口；预览约 1.5s 轮询且依赖同源 HTTP（Electron file:// 场景未验证）；匿名只读路由以随机 session id 或全局面板为能力边界，适合本机单用户桌面。
+## v0.2.0 修正：移除右下角浮窗（2026-12-15）
+
+- 按用户要求移除 `shell.overlay` 的 `computer-use-live` 组件及相关路由 `/dsh-computer-use/live`、`/dsh-computer-use/live/preview`，并删除 `ComputerUseService.latestPreviewInfo()` 与 `@deepseek-ai/dsh-client-ui-layout` 注入。
+- 保留会话面板的「电脑操作预览」分栏与 `sessionPanelActivities` 活动条目；预览仍走 `/dsh-computer-use/preview/<sessionId>` 与 `/dsh-computer-use/status/<sessionId>`。
+- 验证：审批点击（thinking 阶段）在恢复 ask 策略后，`plugin_manager set_plugin` 经用户批准正常返回 `applied`，未再出现 `tool call aborted`。

@@ -91,9 +91,6 @@ Only non-default choices are stored, at
   header). After this session observed a window, a "电脑操作预览" section
   refreshes about every 1.5 s with the window picture, title, and last action;
   a "电脑操作" activity row shows the active window and state.
-- **Floating preview**: a 280 px pinned thumbnail in the frame's bottom-right
-  corner appears while computer use is recent (hidden after ~60 s idle), fed by
-  `/dsh-computer-use/live` and `/dsh-computer-use/live/preview`.
 - Screenshots are requested only while a view is open and never enter the model
   context; preview addresses use the unguessable session id as their capability.
 
@@ -115,9 +112,8 @@ session can reach. Treat it as equivalent to handing someone your keyboard.
 
 - Windows only. The Linux/GNOME design notes in `docs/PLAN.md` are research,
   not implementation.
-- Live preview is polling thumbnails (~1.5 s) in the Session panel plus a
-  bottom-right floating preview, not a 15 fps GPU-texture float like the
-  built-in Computer Use app-cast.
+- Live preview is a polling thumbnail (~1.5 s) in the Session panel only, not a
+  15 fps GPU-texture float or a bottom-right floating preview.
 - Application permissions are keyed by process name (not per window) and there
   is no first-use automatic authorization prompt.
 - Real input is blocked inside DSH's low-integrity pwsh sandbox; the plugin must

@@ -433,74 +433,6 @@ window.__ModuleLoader__.load({
       return entry
     }
 
-    function ComputerLivePreview() {
-      const [view, setView] = useState({ info: null, source: null })
-      useEffect(() => {
-        let alive = true
-        let timer = null
-        let lastUrl = null
-        async function tick() {
-          let info = null
-          try {
-            const response = await fetch('/dsh-computer-use/live', { cache: 'no-store', credentials: 'same-origin' })
-            if (!alive) return
-            if (response.ok) info = await response.json()
-          } catch {
-            info = null
-          }
-          if (!alive) return
-          let source = null
-          if (info && typeof info === 'object' && Date.now() - Number(info.at || 0) < 60_000) {
-            try {
-              const image = await fetch('/dsh-computer-use/live/preview?t=' + Date.now(), {
-                cache: 'no-store',
-                credentials: 'same-origin',
-              })
-              if (!alive) return
-              if (image.ok) {
-                const blob = await image.blob()
-                if (!alive) return
-                const url = URL.createObjectURL(blob)
-                const previous = lastUrl
-                lastUrl = url
-                if (previous) URL.revokeObjectURL(previous)
-                source = url
-              }
-            } catch { /* keep hidden this tick */ }
-          }
-          if (!alive) return
-          if (!source && lastUrl) {
-            URL.revokeObjectURL(lastUrl)
-            lastUrl = null
-          }
-          setView({ info: source ? info : null, source })
-          if (alive) timer = setTimeout(tick, 1500)
-        }
-        void tick()
-        return () => {
-          alive = false
-          if (timer) clearTimeout(timer)
-          if (lastUrl) URL.revokeObjectURL(lastUrl)
-        }
-      }, [])
-      if (!view.info || !view.source) return null
-      const info = view.info
-      const title = typeof info.title === 'string' && info.title ? info.title : '电脑操作'
-      const action = typeof info.action === 'string' && info.action ? (ACTION_SHORT[info.action] || info.action) : ''
-      return h('div', {
-        'data-computer-live': 'true',
-        style: {
-          position: 'fixed', right: 18, bottom: 18, width: 280, zIndex: 10, pointerEvents: 'auto',
-          borderRadius: 12, overflow: 'hidden', background: 'rgba(20,26,40,0.92)', color: '#e8eefc',
-          border: '1px solid rgba(91,140,255,0.45)', boxShadow: '0 10px 30px rgba(0,0,0,0.35)',
-        },
-      },
-      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6, padding: '6px 10px', fontSize: 12 } },
-        h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
-        action ? h('span', { style: { fontSize: 11, opacity: 0.65, whiteSpace: 'nowrap' } }, '· ' + action) : null),
-      h('img', { src: view.source, alt: '电脑操作实时预览', style: { display: 'block', width: '100%' } }))
-    }
-
     const CONFIG_FIELDS = [
       { key: 'inlineScreenshots', label: '内联截图', kind: 'boolean', hint: 'screenshot 结果以图片显示；关闭后只给 PNG 路径' },
       { key: 'animations', label: '桌面动画', kind: 'boolean', hint: '虚拟指针、点击涟漪与脉动；关闭后静态高亮' },
@@ -654,11 +586,6 @@ window.__ModuleLoader__.load({
           name: 'plugins.row.config',
           key: 'dsh-computer-use-windows#computer-use-windows',
         }, ComputerConfigPage))
-        ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-          name: 'shell.overlay',
-          id: 'computer-use-live',
-          order: 6,
-        }, ComputerLivePreview))
         if (typeof ctx.inject === 'function') {
           ctx.inject(['sessionPanelActivities'], (scope) => {
             scope.effect(() => scope.sessionPanelActivities.register({

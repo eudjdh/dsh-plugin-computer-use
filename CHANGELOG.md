@@ -17,10 +17,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Session panel activity entry registered through `sessionPanelActivities`
   (`id: computer-use-windows`, order 420) showing the active window and last
   action with a 2 s poll.
-- Floating live preview in the frame overlay (`shell.overlay` id
-  `computer-use-live`): a 280 px pinned thumbnail in the bottom-right corner
-  while recent computer use exists, fed by `/dsh-computer-use/live` and
-  `/dsh-computer-use/live/preview`.
 - Live preview in the Session panel: a `电脑操作预览` section polls the
   session's observed window every ~1.5 s (title, last action, half-scale
   screenshot) while the panel is open. Served by two anonymous routes keyed by
